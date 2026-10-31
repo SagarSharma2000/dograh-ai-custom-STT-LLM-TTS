@@ -62,6 +62,13 @@ class UserModel(Base):
         Integer, ForeignKey("organizations.id"), nullable=True
     )
     selected_organization = relationship("OrganizationModel", back_populates="users")
+    # The workspace inside selected_organization that the user is working in.
+    # Nullable only for rows that predate the workspace layer; the governance
+    # service keeps it pointing at a workspace in the selected organisation.
+    selected_workspace_id = Column(Integer, ForeignKey("workspaces.id"), nullable=True)
+    selected_workspace = relationship(
+        "WorkspaceModel", foreign_keys=[selected_workspace_id]
+    )
     organizations = relationship(
         "OrganizationModel",
         secondary=organization_users_association,
@@ -165,6 +172,19 @@ class OrganizationModel(Base):
         "OrganizationConfigurationModel", back_populates="organization"
     )
     api_keys = relationship("APIKeyModel", back_populates="organization")
+    workspaces = relationship(
+        "WorkspaceModel", back_populates="organization", cascade="all, delete-orphan"
+    )
+    memberships = relationship(
+        "OrganizationMembershipModel",
+        back_populates="organization",
+        cascade="all, delete-orphan",
+    )
+    invitations = relationship(
+        "OrganizationInvitationModel",
+        back_populates="organization",
+        cascade="all, delete-orphan",
+    )
 
 
 class APIKeyModel(Base):
@@ -173,6 +193,14 @@ class APIKeyModel(Base):
     id = Column(Integer, primary_key=True, index=True)
     organization_id = Column(
         Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    # Sarvam's model scopes API keys and telephony to a workspace, not to the
+    # whole organisation. Nullable in this phase: the column is backfilled to
+    # each organisation's default workspace by the migration, and the write
+    # paths start setting it in the next release, after which it becomes
+    # NOT NULL.
+    workspace_id = Column(
+        Integer, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True
     )
     name = Column(String, nullable=False)
     key_hash = Column(String, nullable=False, unique=True, index=True)
@@ -185,6 +213,7 @@ class APIKeyModel(Base):
 
     # Relationships
     organization = relationship("OrganizationModel", back_populates="api_keys")
+    workspace = relationship("WorkspaceModel", back_populates="api_keys")
     created_by_user = relationship("UserModel")
 
     # Indexes for performance
@@ -268,6 +297,14 @@ class TelephonyConfigurationModel(Base):
     id = Column(Integer, primary_key=True, index=True)
     organization_id = Column(
         Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    # Sarvam's model scopes API keys and telephony to a workspace, not to the
+    # whole organisation. Nullable in this phase: the column is backfilled to
+    # each organisation's default workspace by the migration, and the write
+    # paths start setting it in the next release, after which it becomes
+    # NOT NULL.
+    workspace_id = Column(
+        Integer, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True
     )
     name = Column(String(64), nullable=False)
     provider = Column(String(32), nullable=False)
@@ -383,6 +420,14 @@ class TelephonyPhoneNumberModel(Base):
     id = Column(Integer, primary_key=True, index=True)
     organization_id = Column(
         Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    # Sarvam's model scopes API keys and telephony to a workspace, not to the
+    # whole organisation. Nullable in this phase: the column is backfilled to
+    # each organisation's default workspace by the migration, and the write
+    # paths start setting it in the next release, after which it becomes
+    # NOT NULL.
+    workspace_id = Column(
+        Integer, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True
     )
     telephony_configuration_id = Column(
         Integer,
@@ -657,6 +702,9 @@ class WorkflowRunModel(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, nullable=False)
     workflow_id = Column(Integer, ForeignKey("workflows.id"), nullable=False)
+    # Usage is attributed to the workspace the call came from. Backfilled to
+    # the organisation's default workspace for historical rows.
+    workspace_id = Column(Integer, ForeignKey("workspaces.id"), nullable=True)
     workflow = relationship("WorkflowModel", back_populates="runs")
     definition_id = Column(
         Integer, ForeignKey("workflow_definitions.id"), nullable=True
@@ -830,6 +878,7 @@ class CampaignModel(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, nullable=False, index=True)
     organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False)
+    workspace_id = Column(Integer, ForeignKey("workspaces.id"), nullable=True)
     workflow_id = Column(Integer, ForeignKey("workflows.id"), nullable=False)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     # Nullable during the legacy → multi-config migration window. Backfilled to the
@@ -1598,3 +1647,235 @@ class KnowledgeBaseChunkModel(Base):
             postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
     )
+
+
+# ---------------------------------------------------------------------------
+# Workspaces and membership
+#
+# An organisation is the billing and identity boundary; a workspace sits inside
+# it and owns API keys, telephony configuration and usage attribution. Roles
+# exist at both levels and are independent: organisation roles are owner/member,
+# workspace roles are admin/editor/viewer. An organisation owner is implicitly
+# admin on every workspace in that organisation, which is computed at read time
+# rather than stored as a duplicate row.
+# ---------------------------------------------------------------------------
+
+
+class WorkspaceModel(Base):
+    __tablename__ = "workspaces"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    # Public identifier, mirroring organizations.provider_id. Generated at
+    # creation; never derived from the row id.
+    provider_id = Column(String, unique=True, index=True, nullable=False)
+    name = Column(String(64), nullable=False)
+    # Exactly one default workspace per organisation; enforced by a partial
+    # unique index in the migration.
+    is_default = Column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        server_default=text("now()"),
+    )
+    # Soft delete. Archived workspaces do not count towards the 100-workspace
+    # limit and do not reserve their name, which matches how Sarvam treats
+    # deleted workspaces.
+    archived_at = Column(DateTime(timezone=True), nullable=True)
+
+    organization = relationship("OrganizationModel", back_populates="workspaces")
+    memberships = relationship(
+        "WorkspaceMembershipModel",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
+    api_keys = relationship("APIKeyModel", back_populates="workspace")
+
+    __table_args__ = (
+        Index("ix_workspaces_organization_id", "organization_id"),
+        Index(
+            "uq_workspaces_org_name_active",
+            "organization_id",
+            "name",
+            unique=True,
+            postgresql_where=text("archived_at IS NULL"),
+        ),
+        Index(
+            "uq_workspaces_default",
+            "organization_id",
+            unique=True,
+            postgresql_where=text("is_default AND archived_at IS NULL"),
+        ),
+    )
+
+
+# One Enum object per role type, shared by every column that uses it: SQLAlchemy
+# emits a CREATE TYPE per Enum object, so a second inline declaration would try to
+# create the same type twice.
+organization_membership_role = Enum(
+    "owner", "member", name="organization_membership_role"
+)
+workspace_membership_role = Enum(
+    "admin", "editor", "viewer", name="workspace_membership_role"
+)
+
+
+class OrganizationMembershipModel(Base):
+    """A user's role in an organisation.
+
+    Replaces the bare ``organization_users`` association table, which carried no
+    role and therefore made every member equivalent.
+    """
+
+    __tablename__ = "organization_memberships"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    role = Column(
+        organization_membership_role,
+        nullable=False,
+        default="member",
+        server_default=text("'member'"),
+    )
+    invited_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        server_default=text("now()"),
+    )
+
+    user = relationship("UserModel", foreign_keys=[user_id])
+    organization = relationship("OrganizationModel", back_populates="memberships")
+
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "organization_id",
+            name="uq_organization_memberships_user_org",
+        ),
+        Index("ix_organization_memberships_org_role", "organization_id", "role"),
+    )
+
+
+class WorkspaceMembershipModel(Base):
+    """A user's role in a workspace. Independent of the organisation role."""
+
+    __tablename__ = "workspace_memberships"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    workspace_id = Column(
+        Integer, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    role = Column(
+        workspace_membership_role,
+        nullable=False,
+        default="editor",
+        server_default=text("'editor'"),
+    )
+    granted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        server_default=text("now()"),
+    )
+
+    user = relationship("UserModel", foreign_keys=[user_id])
+    workspace = relationship("WorkspaceModel", back_populates="memberships")
+
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "workspace_id", name="uq_workspace_memberships_user_ws"
+        ),
+        Index("ix_workspace_memberships_workspace", "workspace_id"),
+    )
+
+
+class OrganizationInvitationModel(Base):
+    """A pending invitation to join an organisation, with its workspace grants.
+
+    The token is stored hashed; the plaintext exists only in the email that
+    carries it. One live invitation per (organisation, email) is enforced by a
+    partial unique index.
+    """
+
+    __tablename__ = "organization_invitations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    email = Column(String(320), nullable=False)
+    # Invitees always join as members; promoting to owner is a separate,
+    # explicit action afterwards, matching the reference flow.
+    role = Column(
+        organization_membership_role,
+        nullable=False,
+        default="member",
+        server_default=text("'member'"),
+    )
+    token_hash = Column(String(128), unique=True, nullable=False)
+    invited_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        server_default=text("now()"),
+    )
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    accepted_at = Column(DateTime(timezone=True), nullable=True)
+    accepted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+    organization = relationship("OrganizationModel", back_populates="invitations")
+    grants = relationship(
+        "InvitationWorkspaceGrantModel",
+        back_populates="invitation",
+        cascade="all, delete-orphan",
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_organization_invitations_live_email",
+            "organization_id",
+            func.lower(email),
+            unique=True,
+            postgresql_where=text("accepted_at IS NULL AND revoked_at IS NULL"),
+        ),
+        Index("ix_organization_invitations_org", "organization_id"),
+    )
+
+
+class InvitationWorkspaceGrantModel(Base):
+    """The workspace access an invitation carries, up to 50 workspaces."""
+
+    __tablename__ = "invitation_workspace_grants"
+
+    invitation_id = Column(
+        Integer,
+        ForeignKey("organization_invitations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    workspace_id = Column(
+        Integer, ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    role = Column(
+        workspace_membership_role,
+        nullable=False,
+        default="editor",
+        server_default=text("'editor'"),
+    )
+
+    invitation = relationship("OrganizationInvitationModel", back_populates="grants")
+    workspace = relationship("WorkspaceModel")
