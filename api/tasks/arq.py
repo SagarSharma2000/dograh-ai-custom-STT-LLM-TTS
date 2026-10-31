@@ -58,11 +58,11 @@ REDIS_SETTINGS = RedisSettings(
     ssl_check_hostname=False if use_ssl else None,
 )
 
+from api.tasks.call_concurrency_cleanup import sweep_stale_concurrent_call_slots
 from api.tasks.campaign_tasks import (
     process_campaign_batch,
     sync_campaign_source,
 )
-from api.tasks.call_concurrency_cleanup import sweep_stale_concurrent_call_slots
 from api.tasks.knowledge_base_processing import process_knowledge_base_document
 from api.tasks.run_integrations import run_integrations_post_workflow_run
 from api.tasks.text_chat_completion import finalize_completed_text_chat

@@ -1,4 +1,5 @@
 """Unit tests for Dograh's Rumik AI TTS adapter."""
+
 from __future__ import annotations
 
 import sys
@@ -6,6 +7,7 @@ from types import SimpleNamespace
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.pipecat.audio_config import AudioConfig
+
 from api.services.pipecat.service_factory import create_tts_service
 
 
@@ -69,4 +71,3 @@ def test_rumik_provider_defaults_to_silk_mulberry_15():
     assert config.tts.model == "mulberry"
     assert config.tts.voice == "ira"
     assert config.tts.description
-

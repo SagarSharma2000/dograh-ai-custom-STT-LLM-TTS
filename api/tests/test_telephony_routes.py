@@ -3,14 +3,14 @@ from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import pytest
+from api.enums import WorkflowRunMode, WorkflowRunState
+from api.errors.telephony_errors import TelephonyError
+from api.services.auth.depends import get_user
+from api.services.call_concurrency import CallConcurrencyLimitError
 from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 
-from api.enums import WorkflowRunMode, WorkflowRunState
-from api.errors.telephony_errors import TelephonyError
 from api.routes.telephony import _handle_telephony_websocket, handle_inbound_run, router
-from api.services.auth.depends import get_user
-from api.services.call_concurrency import CallConcurrencyLimitError
 
 
 def _make_test_app() -> FastAPI:
@@ -571,9 +571,7 @@ async def test_voicelink_duplicate_inbound_webhooks_share_one_run_and_answer():
         name="VoiceLink",
         credentials={},
     )
-    phone_row = SimpleNamespace(
-        id=77, address="+919876543210", inbound_workflow_id=33
-    )
+    phone_row = SimpleNamespace(id=77, address="+919876543210", inbound_workflow_id=33)
     workflow = SimpleNamespace(id=33, user_id=99)
     answer = Response(
         content='{"status":"ok","websocket_url":"wss://original.example/ws"}',
@@ -632,9 +630,7 @@ async def test_voicelink_duplicate_inbound_webhooks_share_one_run_and_answer():
             new=AsyncMock(return_value=SimpleNamespace(has_quota=True)),
         ),
         patch("api.routes.telephony.call_concurrency") as mock_concurrency,
-        patch(
-            "api.routes.telephony._create_inbound_workflow_run", new=create_run
-        ),
+        patch("api.routes.telephony._create_inbound_workflow_run", new=create_run),
         patch("api.routes.telephony._claim_voicelink_inbound_answer", new=claim),
         patch(
             "api.routes.telephony._store_voicelink_inbound_answer",

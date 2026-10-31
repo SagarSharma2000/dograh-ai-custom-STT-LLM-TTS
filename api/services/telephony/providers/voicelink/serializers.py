@@ -22,8 +22,6 @@ import os
 
 import numpy as np
 from loguru import logger
-from pydantic import BaseModel
-
 from pipecat.audio.dtmf.types import KeypadEntry
 from pipecat.audio.utils import alaw_to_pcm, create_stream_resampler, pcm_to_alaw
 from pipecat.frames.frames import (
@@ -37,6 +35,7 @@ from pipecat.frames.frames import (
     StartFrame,
 )
 from pipecat.serializers.base_serializer import FrameSerializer
+from pydantic import BaseModel
 
 
 class VoiceLinkFrameSerializer(FrameSerializer):
@@ -172,7 +171,11 @@ class VoiceLinkFrameSerializer(FrameSerializer):
             # VAD/ASR can actually hear quiet telephony audio. RMS is logged
             # ~once/sec (every 50 ~20ms frames) so the gain can be tuned live.
             samples = np.frombuffer(deserialized_data, dtype=np.int16)
-            rms_in = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2))) if samples.size else 0.0
+            rms_in = (
+                float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
+                if samples.size
+                else 0.0
+            )
             if self._inbound_gain != 1.0 and samples.size:
                 boosted = np.clip(
                     samples.astype(np.float32) * self._inbound_gain, -32768, 32767

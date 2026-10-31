@@ -9,14 +9,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from pipecat.utils.enums import EndTaskReason
-
 from api.enums import WorkflowRunMode
-from api.services.telephony.providers.voicelink import provider as provider_module
 from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
 from api.services.workflow.tools.transfer_resolver import ResolvedTransferConfig
-from api.tests.telephony.voicelink.test_provider import _provider, _SendingWebSocket
 from api.tests.test_transfer_message_playback import RecordingEngine, TransferToolModel
+from pipecat.utils.enums import EndTaskReason
+
+from api.services.telephony.providers.voicelink import provider as provider_module
+from api.tests.telephony.voicelink.test_provider import _provider, _SendingWebSocket
 
 _TOOLS = "api.services.workflow.pipecat_engine_custom_tools"
 
@@ -78,9 +78,10 @@ async def test_transfer_tool_hands_voicelink_call_off_after_message():
         ("disposition", EndTaskReason.CALL_TRANSFERRED.value)
     )
     assert engine.events[-1] == ("end_call", EndTaskReason.CALL_TRANSFERRED.value)
-    assert update_run.await_args.kwargs["gathered_context"][
-        "external_pbx_transferred"
-    ] is True
+    assert (
+        update_run.await_args.kwargs["gathered_context"]["external_pbx_transferred"]
+        is True
+    )
     assert params.result_callback.await_args.args[0]["status"] == "success"
 
 
@@ -98,9 +99,7 @@ async def test_transfer_tool_keeps_call_when_voicelink_send_fails():
 
     engine, params, _ = await _run_transfer(workflow_run, ws)
 
-    assert not any(
-        isinstance(e, tuple) and e[0] == "end_call" for e in engine.events
-    )
+    assert not any(isinstance(e, tuple) and e[0] == "end_call" for e in engine.events)
     result = params.result_callback.await_args.args[0]
     assert result["status"] == "transfer_failed"
     assert result["reason"] == "voicelink_transfer_send_failed"

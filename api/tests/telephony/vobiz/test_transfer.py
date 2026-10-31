@@ -3,21 +3,20 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-
+from api.services.telephony.providers.vobiz.routes import (
+    handle_vobiz_transfer_result,
+    handle_vobiz_transfer_xml,
+)
+from api.services.telephony.transfer_event_protocol import (
+    TransferContext,
+    TransferEventType,
+)
 from fastapi import HTTPException
 from pipecat.frames.frames import EndFrame
 from pipecat.utils.enums import EndTaskReason
 
 from api.services.telephony.providers.vobiz.provider import VobizProvider
-from api.services.telephony.providers.vobiz.routes import (
-    handle_vobiz_transfer_result,
-    handle_vobiz_transfer_xml,
-)
 from api.services.telephony.providers.vobiz.strategies import VobizConferenceStrategy
-from api.services.telephony.transfer_event_protocol import (
-    TransferContext,
-    TransferEventType,
-)
 
 
 class _Response:
@@ -233,8 +232,13 @@ def _stub_manager(context, claim_result: bool = True):
 def _patches(manager, callback, verify_error=None):
     verify = AsyncMock(side_effect=verify_error) if verify_error else AsyncMock()
     return (
-        patch(f"{_ROUTES}.get_call_transfer_manager", new=AsyncMock(return_value=manager)),
-        patch(f"{_ROUTES}.parse_webhook_request", new=AsyncMock(return_value=(callback, b""))),
+        patch(
+            f"{_ROUTES}.get_call_transfer_manager", new=AsyncMock(return_value=manager)
+        ),
+        patch(
+            f"{_ROUTES}.parse_webhook_request",
+            new=AsyncMock(return_value=(callback, b"")),
+        ),
         patch(
             f"{_ROUTES}.db_client",
             new=SimpleNamespace(
@@ -246,7 +250,10 @@ def _patches(manager, callback, verify_error=None):
                 ),
             ),
         ),
-        patch(f"{_ROUTES}.get_telephony_provider_for_run", new=AsyncMock(return_value=SimpleNamespace())),
+        patch(
+            f"{_ROUTES}.get_telephony_provider_for_run",
+            new=AsyncMock(return_value=SimpleNamespace()),
+        ),
         patch(f"{_ROUTES}._verify_vobiz_callback", new=verify),
     )
 
@@ -375,9 +382,7 @@ async def test_transfer_xml_unknown_transfer_returns_hangup():
 
 @pytest.mark.asyncio
 async def test_transfer_xml_conference_mismatch_returns_hangup():
-    response, manager = await _invoke_transfer_xml(
-        conference_name="some-other-room"
-    )
+    response, manager = await _invoke_transfer_xml(conference_name="some-other-room")
 
     assert b"<Hangup" in response.body
     manager.publish_transfer_event.assert_not_awaited()
@@ -429,7 +434,9 @@ async def test_transfer_result_publishes_terminal_failure(form_data, expected_re
 
 @pytest.mark.asyncio
 async def test_transfer_result_completed_call_cleans_up_without_failure():
-    response, manager = await _invoke_transfer_result({"HangupCause": "NORMAL_CLEARING"})
+    response, manager = await _invoke_transfer_result(
+        {"HangupCause": "NORMAL_CLEARING"}
+    )
 
     assert response == {"status": "success"}
     manager.publish_transfer_event.assert_not_awaited()

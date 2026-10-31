@@ -2,8 +2,6 @@ from typing import Optional, TypedDict
 
 import httpx
 import openai
-from deepgram import DeepgramClient
-from groq import Groq
 
 # try:
 #     from pyneuphonic import Neuphonic
@@ -19,6 +17,8 @@ from api.services.configuration.registry import (
 )
 from api.services.mps_service_key_client import mps_service_key_client
 from api.utils.url_security import validate_user_configured_service_url
+from deepgram import DeepgramClient
+from groq import Groq
 
 AuthContext = TypedDict(
     "AuthContext",
@@ -636,7 +636,6 @@ class UserConfigurationValidator:
             f"Rumik AI rejected the connection check (HTTP {response.status_code}). "
             "Verify the API key and Silk account access."
         )
-
 
     def _check_minimax_api_key(self, model: str, api_key: str) -> bool:
         return True

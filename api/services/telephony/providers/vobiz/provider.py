@@ -10,11 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from urllib.parse import quote, urlparse, urlunparse
 
 import aiohttp
-from fastapi import HTTPException
-from loguru import logger
-
 from api.enums import TelephonyCallStatus, WorkflowRunMode
-from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
     NormalizedInboundData,
@@ -24,6 +20,10 @@ from api.services.telephony.base import (
 )
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
+from fastapi import HTTPException
+from loguru import logger
+
+from api.services.telephony import ws_auth
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
@@ -765,9 +765,8 @@ class VobizProvider(TelephonyProvider):
         """
         Generate Vobiz-specific error response for validation failures with organizational debugging info.
         """
-        from fastapi import Response
-
         from api.errors.telephony_errors import TELEPHONY_ERROR_MESSAGES, TelephonyError
+        from fastapi import Response
 
         message = TELEPHONY_ERROR_MESSAGES.get(
             error_type, TELEPHONY_ERROR_MESSAGES[TelephonyError.GENERAL_AUTH_FAILED]
@@ -811,8 +810,7 @@ class VobizProvider(TelephonyProvider):
             f"{conference_name}/{transfer_id}"
         )
         hangup_url = (
-            f"{backend_endpoint}/api/v1/telephony/vobiz/transfer-result/"
-            f"{transfer_id}"
+            f"{backend_endpoint}/api/v1/telephony/vobiz/transfer-result/{transfer_id}"
         )
         payload = {
             "to": destination.lstrip("+"),
@@ -831,9 +829,7 @@ class VobizProvider(TelephonyProvider):
         }
         endpoint = f"{self.base_url}/v1/Account/{self.auth_id}/Call/"
 
-        masked_destination = (
-            f"***{destination[-4:]}" if len(destination) > 4 else "***"
-        )
+        masked_destination = f"***{destination[-4:]}" if len(destination) > 4 else "***"
         logger.info(
             "[Vobiz Transfer] Dialing {} into conference {} (transfer_id={})",
             masked_destination,
@@ -841,7 +837,9 @@ class VobizProvider(TelephonyProvider):
             transfer_id,
         )
         async with aiohttp.ClientSession() as session:
-            async with session.post(endpoint, json=payload, headers=headers) as response:
+            async with session.post(
+                endpoint, json=payload, headers=headers
+            ) as response:
                 response_text = await response.text()
                 if response.status not in (200, 201, 202):
                     logger.error(
@@ -863,7 +861,9 @@ class VobizProvider(TelephonyProvider):
             or response_data.get("CallUUID")
         )
         if not call_sid:
-            raise RuntimeError("Vobiz transfer response did not include a call identifier")
+            raise RuntimeError(
+                "Vobiz transfer response did not include a call identifier"
+            )
         return {
             "call_sid": str(call_sid),
             "status": response_data.get("status", "queued"),

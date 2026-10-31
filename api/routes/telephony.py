@@ -7,18 +7,6 @@ import json
 import uuid
 from typing import Optional
 
-from fastapi import (
-    APIRouter,
-    Depends,
-    HTTPException,
-    Request,
-    WebSocket,
-)
-from loguru import logger
-from pipecat.utils.run_context import set_current_run_id
-from pydantic import BaseModel
-from starlette.websockets import WebSocketDisconnect
-
 from api.db import db_client
 from api.db.models import UserModel
 from api.enums import CallType, WorkflowRunMode, WorkflowRunState
@@ -32,7 +20,6 @@ from api.services.call_concurrency import (
     call_concurrency,
 )
 from api.services.quota_service import authorize_workflow_run_start
-from api.services.telephony import ws_auth
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.factory import (
     get_all_telephony_providers,
@@ -57,6 +44,19 @@ from api.utils.telephony_helper import (
     numbers_match,
     parse_webhook_request,
 )
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Request,
+    WebSocket,
+)
+from loguru import logger
+from pipecat.utils.run_context import set_current_run_id
+from pydantic import BaseModel
+from starlette.websockets import WebSocketDisconnect
+
+from api.services.telephony import ws_auth
 
 router = APIRouter(prefix="/telephony")
 
@@ -811,7 +811,8 @@ async def _handle_telephony_websocket(
             await _close_captured_telephony_ws(
                 websocket,
                 capture_session_id,
-                code=4409, reason="Workflow run not available for connection"
+                code=4409,
+                reason="Workflow run not available for connection",
             )
             return
 
@@ -951,10 +952,7 @@ async def handle_inbound_run(request: Request):
             logger.error("Unable to detect provider for /inbound/run webhook")
             return generic_hangup_response()
 
-        if (
-            request.method == "POST"
-            and provider_class.PROVIDER_NAME == "voicelink"
-        ):
+        if request.method == "POST" and provider_class.PROVIDER_NAME == "voicelink":
             _capture_voicelink_inbound_body(raw_body)
 
         normalized_data = normalize_webhook_data(provider_class, webhook_data, headers)
@@ -1068,13 +1066,11 @@ async def handle_inbound_run(request: Request):
         # slot so only the elected request can create the run. Later retries
         # receive the exact cached answer, including its original URLs.
         voicelink_answer_owner = False
-        if (
-            provider_class.PROVIDER_NAME == "voicelink"
-            and normalized_data.call_id
-        ):
-            voicelink_answer_owner, cached_answer = (
-                await _claim_voicelink_inbound_answer(normalized_data.call_id)
-            )
+        if provider_class.PROVIDER_NAME == "voicelink" and normalized_data.call_id:
+            (
+                voicelink_answer_owner,
+                cached_answer,
+            ) = await _claim_voicelink_inbound_answer(normalized_data.call_id)
             if cached_answer is not None:
                 return cached_answer
             if not voicelink_answer_owner:

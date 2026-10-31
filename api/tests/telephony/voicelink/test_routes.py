@@ -3,9 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from api.services.telephony.providers.voicelink.provider import VoiceLinkProvider
 from starlette.requests import Request
 
-from api.services.telephony.providers.voicelink.provider import VoiceLinkProvider
 from api.services.telephony.providers.voicelink import routes as routes_module
 from api.services.telephony.providers.voicelink.routes import handle_voicelink_events
 
@@ -78,9 +78,7 @@ async def test_voicelink_events_route_processes_status_update():
             "api.services.telephony.providers.voicelink.routes._process_status_update",
             new_callable=AsyncMock,
         ) as process_status,
-        patch(
-            "api.services.telephony.providers.voicelink.routes.call_concurrency"
-        ),
+        patch("api.services.telephony.providers.voicelink.routes.call_concurrency"),
     ):
         db_client.get_workflow_run_by_id = AsyncMock(
             return_value=SimpleNamespace(workflow_id=7)
@@ -126,9 +124,7 @@ async def test_voicelink_events_route_maps_lifecycle_events(event, expected_stat
             "api.services.telephony.providers.voicelink.routes._process_status_update",
             new_callable=AsyncMock,
         ) as process_status,
-        patch(
-            "api.services.telephony.providers.voicelink.routes.call_concurrency"
-        ),
+        patch("api.services.telephony.providers.voicelink.routes.call_concurrency"),
     ):
         db_client.get_workflow_run_by_id = AsyncMock(
             return_value=SimpleNamespace(workflow_id=7)

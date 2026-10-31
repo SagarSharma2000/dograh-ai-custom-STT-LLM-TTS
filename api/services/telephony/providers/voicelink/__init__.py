@@ -80,9 +80,7 @@ _UI_METADATA = ProviderUIMetadata(
             type="text",
             required=False,
             placeholder="919484959244",
-            description=(
-                "Fallback outbound caller ID in VoiceLink's registered form."
-            ),
+            description=("Fallback outbound caller ID in VoiceLink's registered form."),
         ),
         ProviderUIField(
             name="from_numbers",

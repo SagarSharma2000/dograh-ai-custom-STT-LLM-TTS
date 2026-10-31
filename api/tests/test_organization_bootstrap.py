@@ -3,9 +3,9 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-
 from api.db.organization_configuration_client import LEASE_COMPLETED, LEASE_PENDING
 from api.schemas.model_connections import ModelConfigurationSpec
+
 from api.services import organization_bootstrap as bootstrap
 
 ORG_ID = 42
@@ -122,9 +122,7 @@ async def test_completed_sentinel_repairs_deleted_managed_sip(
     state.default = EXISTING_DEFAULT
     sip_present.return_value = False
     delete_sentinel = AsyncMock(return_value=True)
-    monkeypatch.setattr(
-        bootstrap.db_client, "delete_configuration", delete_sentinel
-    )
+    monkeypatch.setattr(bootstrap.db_client, "delete_configuration", delete_sentinel)
 
     assert await bootstrap.ensure_organization_bootstrapped(
         ORG_ID, created_by=CREATED_BY

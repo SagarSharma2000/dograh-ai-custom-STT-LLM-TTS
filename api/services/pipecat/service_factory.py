@@ -6,9 +6,6 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode, urlparse, urlunparse
 
 import aiohttp
-from fastapi import HTTPException
-from loguru import logger
-
 from api.constants import MPS_API_URL
 from api.errors.failure import (
     ErrorSource,
@@ -43,6 +40,8 @@ from api.services.pipecat.google_credentials import (
 from api.services.pipecat.openai_spoken_tool_calls import OpenAISpokenToolCallMixin
 from api.services.pipecat.spoken_tool_calls import SpokenToolCallMixin
 from api.utils.url_security import validate_user_configured_service_url
+from fastapi import HTTPException
+from loguru import logger
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameProcessorSetup
 from pipecat.services.assemblyai.stt import (
@@ -698,8 +697,7 @@ def create_stt_service(
             ServiceProviders.KRUTRIM.value: "https://cloud.olakrutrim.com/v1",
         }
         base_url = (
-            getattr(user_config.stt, "base_url", None)
-            or default_base_urls[provider]
+            getattr(user_config.stt, "base_url", None) or default_base_urls[provider]
         )
         _validate_runtime_service_url(base_url, "base_url")
         return OpenAISTTService(

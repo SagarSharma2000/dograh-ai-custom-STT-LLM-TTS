@@ -3,11 +3,10 @@
 from typing import Any
 
 import aiohttp
-from loguru import logger
-from pipecat.serializers.call_strategies import TransferStrategy
-
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.utils.common import get_backend_endpoints
+from loguru import logger
+from pipecat.serializers.call_strategies import TransferStrategy
 
 
 class VobizConferenceStrategy(TransferStrategy):
@@ -48,7 +47,9 @@ class VobizConferenceStrategy(TransferStrategy):
 
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.post(endpoint, json=payload, headers=headers) as response:
+                async with session.post(
+                    endpoint, json=payload, headers=headers
+                ) as response:
                     if response.status not in (200, 201, 202):
                         logger.error(
                             "[Vobiz Transfer] Caller redirect failed: HTTP {}",
@@ -57,7 +58,9 @@ class VobizConferenceStrategy(TransferStrategy):
                         await manager.remove_transfer_context(transfer.transfer_id)
                         return False
         except aiohttp.ClientError as exc:
-            logger.error("[Vobiz Transfer] Caller redirect failed: {}", type(exc).__name__)
+            logger.error(
+                "[Vobiz Transfer] Caller redirect failed: {}", type(exc).__name__
+            )
             await manager.remove_transfer_context(transfer.transfer_id)
             return False
 

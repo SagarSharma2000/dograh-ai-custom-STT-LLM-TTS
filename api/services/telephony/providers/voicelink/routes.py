@@ -9,17 +9,6 @@ import json
 from datetime import UTC, datetime
 
 import redis.asyncio as aioredis
-from fastapi import (
-    APIRouter,
-    HTTPException,
-    Request,
-    Response,
-    WebSocket,
-    WebSocketDisconnect,
-)
-from loguru import logger
-from pipecat.utils.run_context import set_current_run_id
-
 from api.constants import REDIS_URL
 from api.db import db_client
 from api.enums import TelephonyCallStatus, WorkflowRunState
@@ -29,7 +18,6 @@ from api.services.call_concurrency import (
     call_concurrency,
 )
 from api.services.quota_service import authorize_workflow_run_start
-from api.services.telephony import ws_auth
 from api.services.telephony.factory import get_telephony_provider_for_run
 from api.services.telephony.providers.voicelink.diagnostics import (
     capture_session_id,
@@ -43,6 +31,18 @@ from api.services.telephony.status_processor import (
     _process_status_update,
 )
 from api.services.workflow_run_failure import mark_workflow_run_failed
+from fastapi import (
+    APIRouter,
+    HTTPException,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from loguru import logger
+from pipecat.utils.run_context import set_current_run_id
+
+from api.services.telephony import ws_auth
 
 router = APIRouter()
 
@@ -380,10 +380,11 @@ async def voicelink_inbound_ws(websocket: WebSocket) -> None:
     # Lazy imports: this module is imported BY api.routes.telephony, so importing
     # its helpers at module load would be circular.
     from api.enums import WorkflowRunState
-    from api.routes.telephony import _create_inbound_workflow_run
     from api.services.pipecat.run_pipeline import run_pipeline_telephony
     from api.services.telephony.base import NormalizedInboundData
     from api.utils.telephony_address import normalize_telephony_address
+
+    from api.routes.telephony import _create_inbound_workflow_run
 
     await websocket.accept()
     capture_ws_attempt(websocket)
@@ -408,8 +409,7 @@ async def voicelink_inbound_ws(websocket: WebSocket) -> None:
 
         # Capture the real inbound frame so the DID location can be confirmed.
         logger.info(
-            f"VoiceLink INBOUND start frame (raw): "
-            f"{redact_body(json.dumps(start_msg))}"
+            f"VoiceLink INBOUND start frame (raw): {redact_body(json.dumps(start_msg))}"
         )
 
         start_data = start_msg.get("start", {}) or {}
