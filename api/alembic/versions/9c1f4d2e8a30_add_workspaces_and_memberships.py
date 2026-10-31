@@ -23,6 +23,7 @@ every workspace without an explicit grant.
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects import postgresql
 
 revision = "9c1f4d2e8a30"
 down_revision = "d6a83e2b19f0"
@@ -79,10 +80,18 @@ def upgrade() -> None:
         postgresql_where=sa.text("is_default AND archived_at IS NULL"),
     )
 
-    org_role = sa.Enum("owner", "member", name=ORG_ROLE)
-    ws_role = sa.Enum("admin", "editor", "viewer", name=WS_ROLE)
-    org_role.create(bind, checkfirst=True)
-    ws_role.create(bind, checkfirst=True)
+    # The two role types are created once, explicitly. ``create_type=False`` on
+    # the column types below is what stops create_table from emitting a second
+    # CREATE TYPE, which fails with DuplicateObject -- and it only works on
+    # postgresql.ENUM, not on the generic sa.Enum.
+    postgresql.ENUM("owner", "member", name=ORG_ROLE).create(bind, checkfirst=True)
+    postgresql.ENUM("admin", "editor", "viewer", name=WS_ROLE).create(
+        bind, checkfirst=True
+    )
+    org_role = postgresql.ENUM("owner", "member", name=ORG_ROLE, create_type=False)
+    ws_role = postgresql.ENUM(
+        "admin", "editor", "viewer", name=WS_ROLE, create_type=False
+    )
 
     op.create_table(
         "organization_memberships",
@@ -101,7 +110,7 @@ def upgrade() -> None:
         ),
         sa.Column(
             "role",
-            sa.Enum("owner", "member", name=ORG_ROLE, create_type=False),
+            org_role,
             nullable=False,
             server_default=sa.text("'member'"),
         ),
@@ -142,7 +151,7 @@ def upgrade() -> None:
         ),
         sa.Column(
             "role",
-            sa.Enum("admin", "editor", "viewer", name=WS_ROLE, create_type=False),
+            ws_role,
             nullable=False,
             server_default=sa.text("'editor'"),
         ),
@@ -174,7 +183,7 @@ def upgrade() -> None:
         sa.Column("email", sa.String(320), nullable=False),
         sa.Column(
             "role",
-            sa.Enum("owner", "member", name=ORG_ROLE, create_type=False),
+            org_role,
             nullable=False,
             server_default=sa.text("'member'"),
         ),
@@ -225,7 +234,7 @@ def upgrade() -> None:
         ),
         sa.Column(
             "role",
-            sa.Enum("admin", "editor", "viewer", name=WS_ROLE, create_type=False),
+            ws_role,
             nullable=False,
             server_default=sa.text("'editor'"),
         ),
@@ -278,7 +287,8 @@ def upgrade() -> None:
         INSERT INTO organization_memberships (user_id, organization_id, role, created_at)
         SELECT ou.user_id,
                ou.organization_id,
-               CASE WHEN ou.user_id = firsts.first_user THEN 'owner' ELSE 'member' END,
+               (CASE WHEN ou.user_id = firsts.first_user THEN 'owner'
+                     ELSE 'member' END)::organization_membership_role,
                now()
         FROM organization_users ou
         JOIN (
@@ -296,7 +306,8 @@ def upgrade() -> None:
         INSERT INTO workspace_memberships (user_id, workspace_id, role, created_at)
         SELECT om.user_id,
                w.id,
-               CASE WHEN om.role = 'owner' THEN 'admin' ELSE 'editor' END,
+               (CASE WHEN om.role = 'owner' THEN 'admin'
+                     ELSE 'editor' END)::workspace_membership_role,
                now()
         FROM organization_memberships om
         JOIN workspaces w
@@ -382,5 +393,5 @@ def downgrade() -> None:
     op.drop_table("workspaces")
 
     bind = op.get_bind()
-    sa.Enum(name=WS_ROLE).drop(bind, checkfirst=True)
-    sa.Enum(name=ORG_ROLE).drop(bind, checkfirst=True)
+    postgresql.ENUM(name=WS_ROLE).drop(bind, checkfirst=True)
+    postgresql.ENUM(name=ORG_ROLE).drop(bind, checkfirst=True)
