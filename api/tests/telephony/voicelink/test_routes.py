@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from starlette.requests import Request
 
-from api.services.telephony.providers.voicelink.provider import VoiceLinkProvider
 from api.services.telephony.providers.voicelink import routes as routes_module
+from api.services.telephony.providers.voicelink.provider import VoiceLinkProvider
 from api.services.telephony.providers.voicelink.routes import handle_voicelink_events
 
 

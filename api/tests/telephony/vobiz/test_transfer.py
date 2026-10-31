@@ -3,20 +3,20 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from api.services.telephony.providers.vobiz.routes import (
-    handle_vobiz_transfer_result,
-    handle_vobiz_transfer_xml,
-)
-from api.services.telephony.transfer_event_protocol import (
-    TransferContext,
-    TransferEventType,
-)
 from fastapi import HTTPException
 from pipecat.frames.frames import EndFrame
 from pipecat.utils.enums import EndTaskReason
 
 from api.services.telephony.providers.vobiz.provider import VobizProvider
+from api.services.telephony.providers.vobiz.routes import (
+    handle_vobiz_transfer_result,
+    handle_vobiz_transfer_xml,
+)
 from api.services.telephony.providers.vobiz.strategies import VobizConferenceStrategy
+from api.services.telephony.transfer_event_protocol import (
+    TransferContext,
+    TransferEventType,
+)
 
 
 class _Response:

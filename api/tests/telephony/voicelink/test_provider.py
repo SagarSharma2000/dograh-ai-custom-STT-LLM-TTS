@@ -2,14 +2,14 @@ import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from api.services.telephony.providers.voicelink.provider import (
-    VoiceLinkProvider,
-    normalize_customer_number,
-)
 from fastapi import HTTPException
 
 from api.services.telephony.providers.voicelink import SPEC
 from api.services.telephony.providers.voicelink import provider as provider_module
+from api.services.telephony.providers.voicelink.provider import (
+    VoiceLinkProvider,
+    normalize_customer_number,
+)
 
 
 def _provider(**overrides) -> VoiceLinkProvider:

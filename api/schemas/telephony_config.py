@@ -10,6 +10,8 @@ Adding a new provider requires adding one import here.
 from datetime import datetime
 from typing import Annotated, List, Optional, Union
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from api.services.telephony.base import SIPConnectivityDetails
 from api.services.telephony.providers.ari.config import (
     ARIConfigurationRequest,
@@ -46,7 +48,6 @@ from api.services.telephony.registry import (
     ProviderConnectivity,
     ProviderSetupChecklist,
 )
-from pydantic import BaseModel, ConfigDict, Field
 
 # Discriminated union for incoming save requests. Pydantic dispatches on the
 # ``provider`` Literal field of each request class. Replaces the manual

@@ -3,10 +3,11 @@
 from typing import Any
 
 import aiohttp
-from api.services.telephony.call_transfer_manager import get_call_transfer_manager
-from api.utils.common import get_backend_endpoints
 from loguru import logger
 from pipecat.serializers.call_strategies import TransferStrategy
+
+from api.services.telephony.call_transfer_manager import get_call_transfer_manager
+from api.utils.common import get_backend_endpoints
 
 
 class VobizConferenceStrategy(TransferStrategy):
