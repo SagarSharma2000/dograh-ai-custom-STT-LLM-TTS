@@ -1,0 +1,1249 @@
+--- a/api/services/telephony/providers/vobiz/provider.py
++++ b/api/services/telephony/providers/vobiz/provider.py
+@@ -791,19 +791,107 @@
+         timeout: int = 30,
+         **kwargs: Any,
+     ) -> Dict[str, Any]:
+-        """
+-        Vobiz provider does not support call transfers.
+-
+-        Raises:
+-            NotImplementedError: Vobiz call transfers are yet to be implemented
+-        """
+-        raise NotImplementedError("Vobiz provider does not support call transfers")
++        """Dial the transfer destination into the transfer conference.
++
++        The destination's answer URL seeds the conference and publishes
++        ``DESTINATION_ANSWERED``. The original caller is redirected into the
++        same room later by ``VobizConferenceStrategy`` when the pipeline ends
++        with ``TRANSFER_CALL``.
++
++        https://docs.vobiz.ai/call/transfer-call
++        """
++        if not self.validate_config():
++            raise ValueError("Vobiz provider not properly configured")
++
++        from_number = self.select_from_number()
++        if not from_number:
++            raise ValueError("Vobiz provider has no caller ID configured")
++
++        backend_endpoint, _ = await get_backend_endpoints()
++
++        answer_url = (
++            f"{backend_endpoint}/api/v1/telephony/vobiz/transfer-xml/"
++            f"{conference_name}/{transfer_id}/destination"
++        )
++        hangup_url = (
++            f"{backend_endpoint}/api/v1/telephony/vobiz/transfer-result/{transfer_id}"
++        )
++
++        endpoint = f"{self.base_url}/v1/Account/{self.auth_id}/Call/"
++        data = {
++            "to": destination.lstrip("+"),
++            "from": from_number.lstrip("+"),
++            "answer_url": answer_url,
++            "answer_method": "POST",
++            "hangup_url": hangup_url,
++            "hangup_method": "POST",
++            "ring_timeout": timeout,
++        }
++        headers = {
++            "X-Auth-ID": self.auth_id,
++            "X-Auth-Token": self.auth_token,
++            "Content-Type": "application/json",
++        }
++
++        logger.debug(
++            f"Dialing Vobiz transfer destination for transfer_id={transfer_id} "
++            f"conference={conference_name}"
++        )
++
++        try:
++            async with aiohttp.ClientSession() as session:
++                async with session.post(
++                    endpoint, json=data, headers=headers
++                ) as response:
++                    response_status = response.status
++                    response_text = await response.text()
++
++                    logger.info(
++                        f"Vobiz transfer destination API response: {response_status}"
++                    )
++
++                    if response_status not in (200, 201, 202):
++                        error_msg = (
++                            f"Vobiz transfer call failed with status "
++                            f"{response_status}: {response_text}"
++                        )
++                        logger.error(error_msg)
++                        raise Exception(error_msg)
++
++                    try:
++                        response_data = json.loads(response_text)
++                    except Exception as e:
++                        logger.error(
++                            f"Failed to parse Vobiz transfer response JSON: {e}"
++                        )
++                        raise Exception(f"Failed to parse transfer response: {e}")
++
++                    call_sid = (
++                        response_data.get("call_uuid")
++                        or response_data.get("CallUUID")
++                        or response_data.get("request_uuid")
++                        or response_data.get("RequestUUID")
++                    )
++                    if not call_sid:
++                        raise Exception(
++                            f"Vobiz transfer response missing call identifier: "
++                            f"{response_data}"
++                        )
++                    logger.info(f"Vobiz transfer destination initiated: {call_sid}")
++
++                return {
++                    "call_sid": call_sid,
++                    "status": "queued",
++                    "provider": self.PROVIDER_NAME,
++                    "from_number": from_number,
++                    "to_number": destination,
++                    "raw_response": response_data,
++                }
++
++        except Exception as e:
++            logger.error(f"Error initiating Vobiz transfer call: {e}")
++            raise
+ 
+     def supports_transfers(self) -> bool:
+-        """
+-        Vobiz does not support call transfers.
+-
+-        Returns:
+-            False - Vobiz provider does not support call transfers
+-        """
+-        return False
++        """Vobiz supports call transfers over conference bridging."""
++        return True
+--- a/api/services/telephony/providers/vobiz/routes.py
++++ b/api/services/telephony/providers/vobiz/routes.py
+@@ -6,6 +6,7 @@
+ 
+ import json
+ from datetime import UTC, datetime
++from xml.sax.saxutils import escape
+ 
+ from fastapi import APIRouter, HTTPException, Request
+ from loguru import logger
+@@ -13,6 +14,7 @@
+ from starlette.responses import HTMLResponse
+ 
+ from api.db import db_client
++from api.services.telephony.call_transfer_manager import get_call_transfer_manager
+ from api.services.telephony.factory import (
+     get_telephony_provider_for_run,
+ )
+@@ -20,12 +22,45 @@
+     StatusCallbackRequest,
+     _process_status_update,
+ )
++from api.services.telephony.transfer_event_protocol import (
++    TransferEvent,
++    TransferEventType,
++)
+ from api.utils.common import get_backend_endpoints
+ from api.utils.telephony_helper import (
+     parse_webhook_request,
+ )
+ 
+ router = APIRouter()
++
++
++def _hangup_xml_response() -> HTMLResponse:
++    return HTMLResponse(
++        content='<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>',
++        media_type="application/xml",
++    )
++
++
++def _conference_xml_response(conference_name: str) -> HTMLResponse:
++    """Join a leg to the transfer conference.
++
++    ``stayAlone="true"`` is required on every transfer leg: Vobiz initialises
++    it to ``false``, which would disconnect whichever party arrives first while
++    the room is still empty. ``endConferenceOnExit="true"`` releases the other
++    party when either one hangs up, which is the behaviour a transfer wants.
++
++    https://docs.vobiz.ai/xml/conference/attributes
++    """
++    safe_conference_name = escape(conference_name)
++    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
++<Response>
++    <Speak>You have answered a transfer call. Connecting you now.</Speak>
++    <Conference
++        startConferenceOnEnter="true"
++        endConferenceOnExit="true"
++        stayAlone="true">{safe_conference_name}</Conference>
++</Response>"""
++    return HTMLResponse(content=xml, media_type="application/xml")
+ 
+ 
+ async def _verify_vobiz_callback(
+@@ -330,3 +365,232 @@
+             f"[run {workflow_run_id}] Error processing Vobiz hangup callback: {e}"
+         )
+         return {"status": "error", "message": str(e)}
++
++
++@router.post(
++    "/vobiz/transfer-xml/{conference_name}/{transfer_id}/{leg}",
++    include_in_schema=False,
++)
++async def handle_vobiz_transfer_xml(
++    conference_name: str, transfer_id: str, leg: str, request: Request
++):
++    """Return conference XML for either leg of a Vobiz transfer.
++
++    The destination leg is requested by Vobiz when the human answers; that
++    request publishes ``DESTINATION_ANSWERED``, which lets the engine finish
++    the transfer. Pipeline teardown then invokes ``VobizConferenceStrategy``,
++    which redirects the caller's leg to this same XML with ``leg=aleg``.
++
++    Like the ``/vobiz-xml`` answer URL, this is an answer-URL callback and is
++    not signature-verified. The ``transfer_id`` is an unguessable per-transfer
++    UUID and the conference name is checked against the stored context.
++    """
++    if leg not in ("aleg", "destination"):
++        # Only the destination leg may publish DESTINATION_ANSWERED, so an
++        # unexpected path segment must never be treated as one.
++        logger.warning(f"Unexpected leg '{leg}' for Vobiz transfer {transfer_id}")
++        return _hangup_xml_response()
++
++    try:
++        callback_data, _raw_body = await parse_webhook_request(request)
++    except ValueError:
++        callback_data = {}
++
++    callback_call_uuid = callback_data.get("CallUUID") or callback_data.get(
++        "call_uuid", ""
++    )
++    is_original_leg = leg == "aleg"
++    leg_name = "original" if is_original_leg else "destination"
++
++    logger.info(
++        f"Vobiz transfer XML requested (transfer_id={transfer_id}, leg={leg_name}): "
++        f"CallUUID={callback_call_uuid} conference={conference_name}"
++    )
++
++    call_transfer_manager = await get_call_transfer_manager()
++    transfer_context = await call_transfer_manager.get_transfer_context(transfer_id)
++    if not transfer_context:
++        logger.warning(f"Unknown Vobiz transfer_id {transfer_id}")
++        return _hangup_xml_response()
++
++    if conference_name != transfer_context.conference_name:
++        logger.warning(
++            f"Conference mismatch for Vobiz transfer {transfer_id}: "
++            f"requested={conference_name} expected={transfer_context.conference_name}"
++        )
++        return _hangup_xml_response()
++
++    if not is_original_leg:
++        # The Make Call response carries a request UUID; the answer callback is
++        # the first place Vobiz reports the destination's actual CallUUID.
++        destination_call_uuid = callback_call_uuid
++        if destination_call_uuid and transfer_context.call_sid != destination_call_uuid:
++            transfer_context.call_sid = destination_call_uuid
++            await call_transfer_manager.store_transfer_context(transfer_context)
++
++        if await call_transfer_manager.claim_transfer_step(
++            transfer_id, "destination_answered"
++        ):
++            await call_transfer_manager.publish_transfer_event(
++                TransferEvent(
++                    type=TransferEventType.DESTINATION_ANSWERED,
++                    transfer_id=transfer_id,
++                    original_call_sid=transfer_context.original_call_sid,
++                    transfer_call_sid=destination_call_uuid,
++                    conference_name=transfer_context.conference_name,
++                    status="success",
++                    action="destination_answered",
++                    message="Destination answered — bridging into conference.",
++                )
++            )
++
++    return _conference_xml_response(transfer_context.conference_name)
++
++
++@router.post("/vobiz/transfer-result/{transfer_id}", include_in_schema=False)
++async def handle_vobiz_transfer_result(transfer_id: str, request: Request):
++    """Vobiz hangup callback for the outbound transfer destination.
++
++    Destination answer is handled by ``handle_vobiz_transfer_xml``. This route
++    publishes terminal failures and cleans up normal completion.
++    """
++    all_headers = dict(request.headers)
++
++    try:
++        callback_data, raw_body = await parse_webhook_request(request)
++    except ValueError:
++        return {"status": "error", "reason": "unparseable_callback"}
++
++    destination_call_uuid = callback_data.get("CallUUID") or callback_data.get(
++        "call_uuid", ""
++    )
++    hangup_cause = (
++        callback_data.get("HangupCause")
++        or callback_data.get("hangup_cause")
++        or callback_data.get("HangupCauseName")
++        or ""
++    )
++    call_status = callback_data.get("CallStatus") or callback_data.get("Status") or ""
++
++    logger.info(
++        f"Vobiz transfer-result webhook (transfer_id={transfer_id}): "
++        f"CallStatus={call_status} CallUUID={destination_call_uuid} "
++        f"HangupCause={hangup_cause}"
++    )
++
++    call_transfer_manager = await get_call_transfer_manager()
++    transfer_context = await call_transfer_manager.get_transfer_context(transfer_id)
++    if not transfer_context:
++        return {"status": "error", "reason": "invalid_transfer_id"}
++
++    workflow_run_id = transfer_context.workflow_run_id
++    if not workflow_run_id:
++        return {"status": "error", "reason": "invalid_run"}
++
++    workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
++    if not workflow_run:
++        return {"status": "error", "reason": "invalid_run"}
++
++    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
++    if not workflow:
++        return {"status": "error", "reason": "invalid_workflow"}
++
++    provider = await get_telephony_provider_for_run(
++        workflow_run, workflow.organization_id
++    )
++
++    backend_endpoint, _ = await get_backend_endpoints()
++    webhook_url = (
++        f"{backend_endpoint}/api/v1/telephony/vobiz/transfer-result/{transfer_id}"
++    )
++    await _verify_vobiz_callback(
++        provider,
++        webhook_url,
++        callback_data,
++        all_headers,
++        raw_body,
++        log_prefix=f"[transfer {transfer_id}]",
++    )
++
++    original_call_uuid = transfer_context.original_call_sid
++    conference_name = transfer_context.conference_name
++
++    if not hangup_cause and call_status not in (
++        "busy",
++        "no-answer",
++        "failed",
++        "cancel",
++        "timeout",
++        "completed",
++    ):
++        return {"status": "pending"}
++
++    # Vobiz sends ``CallStatus=completed`` on every outbound hangup callback,
++    # answered or not, so the cause has to be classified before the status is
++    # trusted. Checking "completed" first would swallow NO_ANSWER and report a
++    # failed transfer as a clean one, leaving the caller on hold until the
++    # engine's transfer timeout fires.
++    busy_causes = {"USER_BUSY"}
++    no_answer_causes = {
++        "NO_ANSWER",
++        "ORIGINATOR_CANCEL",
++        "NO_USER_RESPONSE",
++        "CALL_REJECTED",
++        "RING_TIMEOUT",
++        "6010",  # Ring timeout reached (CDR cause code)
++    }
++    clean_causes = {"NORMAL_CLEARING", "NORMAL_TEMPORARY_FAILURE", "6000"}
++
++    if hangup_cause in busy_causes or call_status == "busy":
++        transfer_event = TransferEvent(
++            type=TransferEventType.TRANSFER_FAILED,
++            transfer_id=transfer_id,
++            original_call_sid=original_call_uuid,
++            transfer_call_sid=destination_call_uuid,
++            conference_name=conference_name,
++            status="transfer_failed",
++            action="transfer_failed",
++            reason="busy",
++            message="The transfer call encountered a busy signal.",
++        )
++    elif hangup_cause in no_answer_causes or call_status in (
++        "no-answer",
++        "cancel",
++        "timeout",
++    ):
++        transfer_event = TransferEvent(
++            type=TransferEventType.TRANSFER_FAILED,
++            transfer_id=transfer_id,
++            original_call_sid=original_call_uuid,
++            transfer_call_sid=destination_call_uuid,
++            conference_name=conference_name,
++            status="transfer_failed",
++            action="transfer_failed",
++            reason="no_answer",
++            message="The transfer call was not answered.",
++        )
++    elif hangup_cause in clean_causes or not hangup_cause:
++        # Destination answered and the conference ran to a normal end.
++        await call_transfer_manager.remove_transfer_context(transfer_id)
++        return {"status": "success"}
++    else:
++        transfer_event = TransferEvent(
++            type=TransferEventType.TRANSFER_FAILED,
++            transfer_id=transfer_id,
++            original_call_sid=original_call_uuid,
++            transfer_call_sid=destination_call_uuid,
++            conference_name=conference_name,
++            status="transfer_failed",
++            action="transfer_failed",
++            reason="call_failed",
++            message=f"Transfer call failed: {hangup_cause or call_status}",
++        )
++
++    if not await call_transfer_manager.claim_transfer_step(
++        transfer_id, "failure_reported"
++    ):
++        return {"status": "success"}
++
++    await call_transfer_manager.publish_transfer_event(transfer_event)
++    await call_transfer_manager.remove_transfer_context(transfer_id)
++    return {"status": "success"}
+--- a/api/services/telephony/providers/vobiz/serializers.py
++++ b/api/services/telephony/providers/vobiz/serializers.py
+@@ -1,5 +1,88 @@
+-"""Vobiz frame serializer (re-exported from pipecat)."""
++"""Vobiz frame serializer with call-strategy support.
+ 
+-from pipecat.serializers.vobiz import VobizFrameSerializer
++The vendored ``pipecat`` Vobiz serializer terminates the call on ``EndFrame``
++but has no hook for provider-specific transfer or hangup behaviour. This
++subclass adds the same two-strategy dispatch the Plivo serializer already
++implements, so a pipeline that ends with ``TRANSFER_CALL`` redirects the caller
++into the transfer conference instead of dropping the leg.
++"""
++
++from typing import TYPE_CHECKING
++
++from loguru import logger
++from pipecat.frames.frames import CancelFrame, EndFrame, Frame
++from pipecat.serializers.vobiz import VobizFrameSerializer as _VobizFrameSerializer
++from pipecat.utils.enums import EndTaskReason
++
++if TYPE_CHECKING:
++    from pipecat.serializers.call_strategies import HangupStrategy, TransferStrategy
++
++
++class VobizFrameSerializer(_VobizFrameSerializer):
++    """Vobiz serializer that delegates call teardown to pluggable strategies."""
++
++    def __init__(
++        self,
++        *args,
++        transfer_strategy: "TransferStrategy | None" = None,
++        hangup_strategy: "HangupStrategy | None" = None,
++        **kwargs,
++    ):
++        super().__init__(*args, **kwargs)
++        self._transfer_strategy = transfer_strategy
++        self._hangup_strategy = hangup_strategy
++        self._transfer_attempted = False
++
++    async def _terminate(self, context: dict) -> None:
++        """End the call, preferring the injected hangup strategy."""
++        if self._hangup_strategy:
++            success = await self._hangup_strategy.execute_hangup(context)
++            if not success:
++                logger.error(f"Hangup strategy failed for Vobiz call {self._call_id}")
++        else:
++            await self._hang_up_call()
++
++    async def serialize(self, frame: Frame) -> str | bytes | None:
++        """Intercept end-of-pipeline frames to run a transfer or hangup strategy."""
++        if isinstance(frame, (EndFrame, CancelFrame)):
++            frame_reason = getattr(frame, "reason", None)
++            context = {
++                "call_id": self._call_id,
++                "auth_id": self._auth_id,
++                "auth_token": self._auth_token,
++            }
++
++            if frame_reason == EndTaskReason.TRANSFER_CALL.value:
++                if self._transfer_attempted:
++                    return None
++                self._transfer_attempted = True
++                success = False
++                if self._transfer_strategy:
++                    success = await self._transfer_strategy.execute_transfer(context)
++                    if not success:
++                        logger.error(
++                            f"Transfer strategy failed for Vobiz call {self._call_id}"
++                        )
++                else:
++                    logger.warning(
++                        f"No transfer strategy configured for Vobiz call {self._call_id}"
++                    )
++                if success:
++                    return None
++                # The redirect never reached the carrier, so the caller is left
++                # on a live leg with no agent behind it. Hang up instead of
++                # letting the call bill until Vobiz's 60s media timeout clears
++                # it (hangup cause 6020).
++                self._hangup_attempted = True
++                await self._terminate(context)
++                return None
++
++            if self._params.auto_hang_up and not self._hangup_attempted:
++                self._hangup_attempted = True
++                await self._terminate(context)
++                return None
++
++        return await super().serialize(frame)
++
+ 
+ __all__ = ["VobizFrameSerializer"]
+--- a/api/services/telephony/providers/vobiz/strategies.py
++++ b/api/services/telephony/providers/vobiz/strategies.py
+@@ -0,0 +1,122 @@
++"""Vobiz call operations invoked when the media pipeline shuts down."""
++
++from typing import Any
++
++import aiohttp
++from loguru import logger
++from pipecat.serializers.call_strategies import HangupStrategy, TransferStrategy
++
++from api.services.telephony.call_transfer_manager import get_call_transfer_manager
++from api.utils.common import get_backend_endpoints
++
++VOBIZ_API_BASE = "https://api.vobiz.ai/api/v1"
++
++
++def _auth_headers(auth_id: str, auth_token: str) -> dict[str, str]:
++    """Vobiz authenticates with a header pair, not HTTP Basic."""
++    return {
++        "X-Auth-ID": auth_id,
++        "X-Auth-Token": auth_token,
++        "Content-Type": "application/json",
++    }
++
++
++class VobizConferenceStrategy(TransferStrategy):
++    """Redirect the original caller into the transfer conference.
++
++    The destination was dialled into a conference by
++    ``VobizProvider.transfer_call``. This strategy points the *caller's* leg at
++    the same conference XML via Vobiz's Transfer API, so both parties meet in
++    the room and the agent's media leg is released.
++
++    https://docs.vobiz.ai/call/transfer-call
++    """
++
++    async def execute_transfer(self, context: dict[str, Any]) -> bool:
++        original_call_uuid = context["call_id"]
++        auth_id = context["auth_id"]
++        auth_token = context["auth_token"]
++
++        manager = await get_call_transfer_manager()
++        transfer_context = await manager.find_transfer_context_for_call(
++            original_call_uuid
++        )
++        if not transfer_context:
++            logger.error(
++                f"[Vobiz Transfer] No active transfer context for call "
++                f"{original_call_uuid}"
++            )
++            return False
++
++        backend_endpoint, _ = await get_backend_endpoints()
++        conference_xml_url = (
++            f"{backend_endpoint}/api/v1/telephony/vobiz/transfer-xml/"
++            f"{transfer_context.conference_name}/{transfer_context.transfer_id}/aleg"
++        )
++        call_endpoint = f"{VOBIZ_API_BASE}/Account/{auth_id}/Call/{original_call_uuid}/"
++        payload = {
++            "legs": "aleg",
++            "aleg_url": conference_xml_url,
++            "aleg_method": "POST",
++        }
++
++        try:
++            async with aiohttp.ClientSession() as session, session.post(
++                call_endpoint,
++                json=payload,
++                headers=_auth_headers(auth_id, auth_token),
++            ) as response:
++                body = await response.text()
++                if response.status not in (200, 201, 202):
++                    logger.error(
++                        f"[Vobiz Transfer] Failed to redirect caller "
++                        f"{original_call_uuid}: status={response.status} body={body}"
++                    )
++                    await manager.remove_transfer_context(
++                        transfer_context.transfer_id
++                    )
++                    return False
++
++            logger.info(
++                f"[Vobiz Transfer] Redirected caller {original_call_uuid} "
++                f"to conference {transfer_context.conference_name}"
++            )
++            return True
++        except Exception as exc:
++            logger.error(f"[Vobiz Transfer] Failed to redirect caller: {exc}")
++            await manager.remove_transfer_context(transfer_context.transfer_id)
++            return False
++
++
++class VobizHangupStrategy(HangupStrategy):
++    """Terminate a Vobiz call through the Call REST API.
++
++    https://docs.vobiz.ai/call/hangup-call
++    """
++
++    async def execute_hangup(self, context: dict[str, Any]) -> bool:
++        call_uuid = context["call_id"]
++        auth_id = context["auth_id"]
++        auth_token = context["auth_token"]
++
++        if not call_uuid or not auth_id or not auth_token:
++            logger.warning("Cannot hang up Vobiz call: missing call ID or credentials")
++            return False
++
++        endpoint = f"{VOBIZ_API_BASE}/Account/{auth_id}/Call/{call_uuid}"
++        headers = _auth_headers(auth_id, auth_token)
++
++        try:
++            async with aiohttp.ClientSession() as session:
++                async with session.delete(endpoint, headers=headers) as response:
++                    if response.status in (200, 202, 204, 404):
++                        return True
++                    body = await response.text()
++                    logger.error(
++                        f"Failed to terminate Vobiz call {call_uuid}: "
++                        f"status={response.status} body={body}"
++                    )
++                    return False
++        except Exception as exc:
++            logger.exception(f"Failed to hang up Vobiz call: {exc}")
++            return False
+--- a/api/services/telephony/providers/vobiz/transport.py
++++ b/api/services/telephony/providers/vobiz/transport.py
+@@ -18,6 +18,7 @@
+ from api.services.telephony.factory import load_credentials_for_transport
+ 
+ from .serializers import VobizFrameSerializer
++from .strategies import VobizConferenceStrategy, VobizHangupStrategy
+ 
+ 
+ async def create_transport(
+@@ -55,6 +56,8 @@
+         call_id=call_id,
+         auth_id=auth_id,
+         auth_token=auth_token,
++        transfer_strategy=VobizConferenceStrategy(),
++        hangup_strategy=VobizHangupStrategy(),
+         params=VobizFrameSerializer.InputParams(
+             vobiz_sample_rate=8000,
+             sample_rate=audio_config.pipeline_sample_rate,
+--- a/api/tests/telephony/vobiz/test_transfer.py
++++ b/api/tests/telephony/vobiz/test_transfer.py
+@@ -0,0 +1,571 @@
++"""Vobiz call transfer: provider, routes, and teardown strategies."""
++
++from types import SimpleNamespace
++from unittest.mock import AsyncMock, patch
++from urllib.parse import urlencode
++
++import pytest
++from starlette.requests import Request
++
++from api.services.telephony.providers.vobiz.provider import VobizProvider
++from api.services.telephony.providers.vobiz.routes import (
++    handle_vobiz_transfer_result,
++    handle_vobiz_transfer_xml,
++)
++from api.services.telephony.providers.vobiz.strategies import (
++    VobizConferenceStrategy,
++    VobizHangupStrategy,
++)
++from api.services.telephony.transfer_event_protocol import (
++    TransferContext,
++    TransferEventType,
++)
++
++
++def _provider() -> VobizProvider:
++    return VobizProvider(
++        {
++            "auth_id": "MA123",
++            "auth_token": "vobiz-auth-token",
++            "application_id": "app-1",
++            "from_numbers": ["+15551230002"],
++        }
++    )
++
++
++def _request(*, path: str, form_data: dict[str, str]) -> Request:
++    body = urlencode(form_data).encode("utf-8")
++
++    async def receive():
++        return {"type": "http.request", "body": body, "more_body": False}
++
++    return Request(
++        {
++            "type": "http",
++            "method": "POST",
++            "scheme": "https",
++            "server": ("example.test", 443),
++            "path": path,
++            "query_string": b"",
++            "headers": [(b"content-type", b"application/x-www-form-urlencoded")],
++        },
++        receive,
++    )
++
++
++def _transfer_context() -> TransferContext:
++    return TransferContext(
++        transfer_id="transfer-1",
++        call_sid="destination-call-uuid",
++        target_number="+15551230003",
++        tool_uuid="tool-1",
++        original_call_sid="original-call-uuid",
++        conference_name="transfer-original-call-uuid",
++        initiated_at=0,
++        workflow_run_id=123,
++    )
++
++
++class _FakeResponse:
++    def __init__(self, status: int, text: str):
++        self.status = status
++        self._text = text
++
++    async def text(self) -> str:
++        return self._text
++
++    async def __aenter__(self):
++        return self
++
++    async def __aexit__(self, *exc_info):
++        return False
++
++
++class _FakeSession:
++    def __init__(self, response: _FakeResponse, calls: list):
++        self._response = response
++        self._calls = calls
++
++    async def __aenter__(self):
++        return self
++
++    async def __aexit__(self, *exc_info):
++        return False
++
++    def post(self, url, **kwargs):
++        self._calls.append(("POST", url, kwargs))
++        return self._response
++
++    def delete(self, url, **kwargs):
++        self._calls.append(("DELETE", url, kwargs))
++        return self._response
++
++
++# --------------------------------------------------------------------------
++# Provider
++# --------------------------------------------------------------------------
++
++
++def test_supports_transfers_is_true():
++    assert _provider().supports_transfers() is True
++
++
++@pytest.mark.asyncio
++async def test_transfer_call_dials_destination_into_conference():
++    provider = _provider()
++    calls: list = []
++
++    with (
++        patch(
++            "api.services.telephony.providers.vobiz.provider.get_backend_endpoints",
++            new=AsyncMock(return_value=("https://backend.test", None)),
++        ),
++        patch(
++            "api.services.telephony.providers.vobiz.provider.aiohttp.ClientSession",
++            return_value=_FakeSession(
++                _FakeResponse(201, '{"call_uuid": "destination-call-uuid"}'), calls
++            ),
++        ),
++    ):
++        result = await provider.transfer_call(
++            destination="+15551230003",
++            transfer_id="transfer-1",
++            conference_name="transfer-original-call-uuid",
++            timeout=25,
++        )
++
++    assert result["call_sid"] == "destination-call-uuid"
++    assert result["provider"] == "vobiz"
++
++    method, url, kwargs = calls[0]
++    assert method == "POST"
++    assert url == "https://api.vobiz.ai/api/v1/Account/MA123/Call/"
++    body = kwargs["json"]
++    assert body["to"] == "15551230003"
++    assert body["from"] == "15551230002"
++    assert body["ring_timeout"] == 25
++    assert body["answer_url"].endswith(
++        "/api/v1/telephony/vobiz/transfer-xml/"
++        "transfer-original-call-uuid/transfer-1/destination"
++    )
++    assert body["hangup_url"].endswith(
++        "/api/v1/telephony/vobiz/transfer-result/transfer-1"
++    )
++    assert kwargs["headers"]["X-Auth-ID"] == "MA123"
++
++
++@pytest.mark.asyncio
++async def test_transfer_call_raises_on_api_error():
++    provider = _provider()
++
++    with (
++        patch(
++            "api.services.telephony.providers.vobiz.provider.get_backend_endpoints",
++            new=AsyncMock(return_value=("https://backend.test", None)),
++        ),
++        patch(
++            "api.services.telephony.providers.vobiz.provider.aiohttp.ClientSession",
++            return_value=_FakeSession(_FakeResponse(400, "bad request"), []),
++        ),
++        pytest.raises(Exception, match="400"),
++    ):
++        await provider.transfer_call(
++            destination="+15551230003",
++            transfer_id="transfer-1",
++            conference_name="transfer-original-call-uuid",
++        )
++
++
++# --------------------------------------------------------------------------
++# transfer-xml route
++# --------------------------------------------------------------------------
++
++
++async def _invoke_transfer_xml(
++    leg: str,
++    *,
++    conference_name: str = "transfer-original-call-uuid",
++    context: TransferContext | None = None,
++    claim_result: bool = True,
++):
++    manager = SimpleNamespace(
++        get_transfer_context=AsyncMock(return_value=context),
++        store_transfer_context=AsyncMock(),
++        claim_transfer_step=AsyncMock(return_value=claim_result),
++        publish_transfer_event=AsyncMock(),
++    )
++    request = _request(
++        path=f"/api/v1/telephony/vobiz/transfer-xml/{conference_name}/transfer-1/{leg}",
++        form_data={"Event": "StartApp", "CallUUID": "destination-call-uuid"},
++    )
++
++    with patch(
++        "api.services.telephony.providers.vobiz.routes.get_call_transfer_manager",
++        new=AsyncMock(return_value=manager),
++    ):
++        response = await handle_vobiz_transfer_xml(
++            conference_name, "transfer-1", leg, request
++        )
++
++    return response, manager
++
++
++@pytest.mark.asyncio
++async def test_transfer_xml_destination_leg_publishes_destination_answered():
++    response, manager = await _invoke_transfer_xml(
++        "destination", context=_transfer_context()
++    )
++
++    assert b"<Conference" in response.body
++    assert b'stayAlone="true"' in response.body
++    assert b"transfer-original-call-uuid" in response.body
++    manager.publish_transfer_event.assert_awaited_once()
++    event = manager.publish_transfer_event.await_args.args[0]
++    assert event.type == TransferEventType.DESTINATION_ANSWERED
++    assert event.transfer_call_sid == "destination-call-uuid"
++
++
++@pytest.mark.asyncio
++async def test_transfer_xml_original_leg_does_not_publish():
++    response, manager = await _invoke_transfer_xml("aleg", context=_transfer_context())
++
++    assert b"<Conference" in response.body
++    manager.publish_transfer_event.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++async def test_transfer_xml_unknown_transfer_returns_hangup():
++    response, manager = await _invoke_transfer_xml("destination", context=None)
++
++    assert b"<Hangup" in response.body
++    manager.publish_transfer_event.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++async def test_transfer_xml_conference_mismatch_returns_hangup():
++    response, manager = await _invoke_transfer_xml(
++        "destination",
++        conference_name="some-other-room",
++        context=_transfer_context(),
++    )
++
++    assert b"<Hangup" in response.body
++    manager.publish_transfer_event.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++async def test_transfer_xml_does_not_republish_answer():
++    response, manager = await _invoke_transfer_xml(
++        "destination", context=_transfer_context(), claim_result=False
++    )
++
++    assert b"<Conference" in response.body
++    manager.publish_transfer_event.assert_not_awaited()
++
++
++# --------------------------------------------------------------------------
++# transfer-result route
++# --------------------------------------------------------------------------
++
++
++async def _invoke_transfer_result(
++    form_data: dict[str, str],
++    *,
++    context: TransferContext | None = None,
++):
++    provider = _provider()
++    provider.verify_inbound_signature = AsyncMock(return_value=True)
++    request = _request(
++        path="/api/v1/telephony/vobiz/transfer-result/transfer-1",
++        form_data=form_data,
++    )
++    manager = SimpleNamespace(
++        get_transfer_context=AsyncMock(return_value=context),
++        claim_transfer_step=AsyncMock(return_value=True),
++        publish_transfer_event=AsyncMock(),
++        remove_transfer_context=AsyncMock(),
++    )
++
++    with (
++        patch(
++            "api.services.telephony.providers.vobiz.routes.get_call_transfer_manager",
++            new=AsyncMock(return_value=manager),
++        ),
++        patch("api.services.telephony.providers.vobiz.routes.db_client") as db_client,
++        patch(
++            "api.services.telephony.providers.vobiz.routes.get_telephony_provider_for_run",
++            new=AsyncMock(return_value=provider),
++        ),
++        patch(
++            "api.services.telephony.providers.vobiz.routes.get_backend_endpoints",
++            new=AsyncMock(return_value=("https://backend.test", None)),
++        ),
++    ):
++        db_client.get_workflow_run_by_id = AsyncMock(
++            return_value=SimpleNamespace(workflow_id=7)
++        )
++        db_client.get_workflow_by_id = AsyncMock(
++            return_value=SimpleNamespace(organization_id=11)
++        )
++        response = await handle_vobiz_transfer_result("transfer-1", request)
++
++    return response, manager
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize(
++    ("form_data", "expected_reason"),
++    [
++        # Vobiz sends CallStatus=completed on every outbound hangup callback,
++        # answered or not, so these cases pin the cause-based classification.
++        (
++            {
++                "CallStatus": "completed",
++                "HangupCause": "USER_BUSY",
++                "CallUUID": "destination-call-uuid",
++            },
++            "busy",
++        ),
++        (
++            {
++                "CallStatus": "completed",
++                "HangupCause": "NO_ANSWER",
++                "CallUUID": "destination-call-uuid",
++            },
++            "no_answer",
++        ),
++        (
++            {
++                "CallStatus": "completed",
++                "HangupCause": "ORIGINATOR_CANCEL",
++                "CallUUID": "destination-call-uuid",
++            },
++            "no_answer",
++        ),
++        (
++            {
++                "CallStatus": "completed",
++                "HangupCause": "CALL_REJECTED",
++                "CallUUID": "destination-call-uuid",
++            },
++            "no_answer",
++        ),
++        (
++            {
++                "CallStatus": "completed",
++                "HangupCause": "6010",
++                "CallUUID": "destination-call-uuid",
++            },
++            "no_answer",
++        ),
++        (
++            {
++                "CallStatus": "completed",
++                "HangupCause": "SOMETHING_ODD",
++                "CallUUID": "destination-call-uuid",
++            },
++            "call_failed",
++        ),
++    ],
++)
++async def test_transfer_result_publishes_terminal_failure(form_data, expected_reason):
++    response, manager = await _invoke_transfer_result(
++        form_data, context=_transfer_context()
++    )
++
++    assert response == {"status": "success"}
++    manager.publish_transfer_event.assert_awaited_once()
++    event = manager.publish_transfer_event.await_args.args[0]
++    assert event.type == TransferEventType.TRANSFER_FAILED
++    assert event.reason == expected_reason
++    manager.remove_transfer_context.assert_awaited_once_with("transfer-1")
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize(
++    "form_data",
++    [
++        {"CallStatus": "completed", "CallUUID": "destination-call-uuid"},
++        {
++            "CallStatus": "completed",
++            "HangupCause": "NORMAL_CLEARING",
++            "CallUUID": "destination-call-uuid",
++        },
++    ],
++)
++async def test_transfer_result_completed_call_cleans_up_without_failure(form_data):
++    response, manager = await _invoke_transfer_result(
++        form_data,
++        context=_transfer_context(),
++    )
++
++    assert response == {"status": "success"}
++    manager.publish_transfer_event.assert_not_awaited()
++    manager.remove_transfer_context.assert_awaited_once_with("transfer-1")
++
++
++@pytest.mark.asyncio
++async def test_transfer_result_unknown_transfer_is_rejected():
++    response, manager = await _invoke_transfer_result(
++        {"CallStatus": "completed"}, context=None
++    )
++
++    assert response == {"status": "error", "reason": "invalid_transfer_id"}
++    manager.publish_transfer_event.assert_not_awaited()
++
++
++# --------------------------------------------------------------------------
++# Teardown strategies
++# --------------------------------------------------------------------------
++
++
++@pytest.mark.asyncio
++async def test_conference_strategy_redirects_caller_to_conference():
++    calls: list = []
++    manager = SimpleNamespace(
++        find_transfer_context_for_call=AsyncMock(return_value=_transfer_context()),
++        remove_transfer_context=AsyncMock(),
++    )
++
++    with (
++        patch(
++            "api.services.telephony.providers.vobiz.strategies.get_call_transfer_manager",
++            new=AsyncMock(return_value=manager),
++        ),
++        patch(
++            "api.services.telephony.providers.vobiz.strategies.get_backend_endpoints",
++            new=AsyncMock(return_value=("https://backend.test", None)),
++        ),
++        patch(
++            "api.services.telephony.providers.vobiz.strategies.aiohttp.ClientSession",
++            return_value=_FakeSession(_FakeResponse(202, "{}"), calls),
++        ),
++    ):
++        ok = await VobizConferenceStrategy().execute_transfer(
++            {
++                "call_id": "original-call-uuid",
++                "auth_id": "MA123",
++                "auth_token": "vobiz-auth-token",
++            }
++        )
++
++    assert ok is True
++    method, url, kwargs = calls[0]
++    assert method == "POST"
++    assert url == ("https://api.vobiz.ai/api/v1/Account/MA123/Call/original-call-uuid/")
++    assert kwargs["json"]["legs"] == "aleg"
++    assert kwargs["json"]["aleg_url"].endswith(
++        "/api/v1/telephony/vobiz/transfer-xml/"
++        "transfer-original-call-uuid/transfer-1/aleg"
++    )
++    manager.remove_transfer_context.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++async def test_conference_strategy_fails_without_transfer_context():
++    manager = SimpleNamespace(
++        find_transfer_context_for_call=AsyncMock(return_value=None),
++        remove_transfer_context=AsyncMock(),
++    )
++
++    with patch(
++        "api.services.telephony.providers.vobiz.strategies.get_call_transfer_manager",
++        new=AsyncMock(return_value=manager),
++    ):
++        ok = await VobizConferenceStrategy().execute_transfer(
++            {
++                "call_id": "original-call-uuid",
++                "auth_id": "MA123",
++                "auth_token": "vobiz-auth-token",
++            }
++        )
++
++    assert ok is False
++
++
++@pytest.mark.asyncio
++async def test_hangup_strategy_deletes_call():
++    calls: list = []
++
++    with patch(
++        "api.services.telephony.providers.vobiz.strategies.aiohttp.ClientSession",
++        return_value=_FakeSession(_FakeResponse(204, ""), calls),
++    ):
++        ok = await VobizHangupStrategy().execute_hangup(
++            {
++                "call_id": "original-call-uuid",
++                "auth_id": "MA123",
++                "auth_token": "vobiz-auth-token",
++            }
++        )
++
++    assert ok is True
++    method, url, _kwargs = calls[0]
++    assert method == "DELETE"
++    assert url == "https://api.vobiz.ai/api/v1/Account/MA123/Call/original-call-uuid"
++
++
++@pytest.mark.asyncio
++async def test_transfer_xml_rejects_unexpected_leg():
++    """Only the destination leg may publish DESTINATION_ANSWERED."""
++    response, manager = await _invoke_transfer_xml("bleg", context=_transfer_context())
++
++    assert b"<Hangup" in response.body
++    manager.publish_transfer_event.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++async def test_serializer_hangs_up_when_transfer_redirect_fails():
++    """A failed redirect must not leave the caller on a live, billing leg."""
++    from pipecat.frames.frames import EndFrame
++    from pipecat.utils.enums import EndTaskReason
++
++    from api.services.telephony.providers.vobiz.serializers import (
++        VobizFrameSerializer,
++    )
++
++    serializer = VobizFrameSerializer(
++        stream_id="stream-1",
++        call_id="original-call-uuid",
++        auth_id="MA123",
++        auth_token="vobiz-auth-token",
++    )
++    serializer._transfer_strategy = SimpleNamespace(
++        execute_transfer=AsyncMock(return_value=False)
++    )
++    serializer._hangup_strategy = SimpleNamespace(
++        execute_hangup=AsyncMock(return_value=True)
++    )
++
++    await serializer.serialize(EndFrame(reason=EndTaskReason.TRANSFER_CALL.value))
++
++    serializer._transfer_strategy.execute_transfer.assert_awaited_once()
++    serializer._hangup_strategy.execute_hangup.assert_awaited_once()
++
++
++@pytest.mark.asyncio
++async def test_serializer_leaves_call_alive_after_successful_transfer():
++    from pipecat.frames.frames import EndFrame
++    from pipecat.utils.enums import EndTaskReason
++
++    from api.services.telephony.providers.vobiz.serializers import (
++        VobizFrameSerializer,
++    )
++
++    serializer = VobizFrameSerializer(
++        stream_id="stream-1",
++        call_id="original-call-uuid",
++        auth_id="MA123",
++        auth_token="vobiz-auth-token",
++    )
++    serializer._transfer_strategy = SimpleNamespace(
++        execute_transfer=AsyncMock(return_value=True)
++    )
++    serializer._hangup_strategy = SimpleNamespace(
++        execute_hangup=AsyncMock(return_value=True)
++    )
++
++    await serializer.serialize(EndFrame(reason=EndTaskReason.TRANSFER_CALL.value))
++
++    serializer._transfer_strategy.execute_transfer.assert_awaited_once()
++    serializer._hangup_strategy.execute_hangup.assert_not_awaited()
+--- a/docs/voice-agent/tools/call-transfer.mdx
++++ b/docs/voice-agent/tools/call-transfer.mdx
+@@ -13,11 +13,13 @@
+ 
+ ## Supported providers
+ 
+-Call transfer is available for telephony calls using Twilio, Telnyx, or Asterisk ARI providers.
++Call transfer is available for telephony calls using Twilio, Telnyx, Vobiz, Plivo, Cloudonix, or Asterisk ARI providers.
+ 
+ <Warning>
+ Web calls do not support call transfer.
+ </Warning>
++
++On Vobiz the transfer is bridged through a conference: the destination is dialled into a room and the caller's leg is then redirected into the same room, so both parties connect and the agent's media leg is released.
+ 
+ ## How call transfer works
+ 

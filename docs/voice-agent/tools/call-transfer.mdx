@@ -13,8 +13,10 @@ To hand the caller to **another Dograh agent** rather than to a phone number, us
 
 ## Supported providers
 
-Call transfer is available for telephony calls using Twilio, Telnyx, or Asterisk ARI providers.
+Call transfer is available for telephony calls using Twilio, Telnyx, Vobiz, Plivo, Cloudonix, or Asterisk ARI providers.
 
+
+On Vobiz the transfer is bridged through a conference: the destination is dialled into a room and the caller's leg is then redirected into the same room, so both parties connect and the agent's media leg is released.
 <Warning>
 Web calls do not support call transfer.
 </Warning>
