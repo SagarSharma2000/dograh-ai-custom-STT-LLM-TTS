@@ -51,9 +51,7 @@ def require_org_role(minimum: str) -> Callable:
     async def dependency(
         organization_id: int, user: UserModel = Depends(get_user)
     ) -> OrgAccess:
-        membership = await workspace_client.get_org_membership(
-            user.id, organization_id
-        )
+        membership = await workspace_client.get_org_membership(user.id, organization_id)
         role = membership.role if membership else None
         if user.is_superuser:
             return OrgAccess(user, organization_id, role, True)
@@ -95,7 +93,9 @@ def require_workspace_role(minimum: str) -> Callable:
             effective = "admin"
 
         if effective is None or not rules.has_workspace_role(
-            organization_role, workspace_membership.role if workspace_membership else None, minimum
+            organization_role,
+            workspace_membership.role if workspace_membership else None,
+            minimum,
         ):
             if not user.is_superuser:
                 raise _forbidden(

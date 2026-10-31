@@ -10,8 +10,8 @@ opaque identifiers. Nullable: existing rows keep working and are labelled by
 their provider id until someone renames them.
 """
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "4b7e2c9d1f05"
 down_revision = "9c1f4d2e8a30"

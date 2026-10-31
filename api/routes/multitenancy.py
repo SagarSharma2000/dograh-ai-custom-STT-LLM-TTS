@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import update
 
 from api.db.models import UserModel
 from api.db.workspace_client import workspace_client
@@ -190,7 +189,10 @@ async def select_organization(
     if workspace is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "invalid_default_workspace", "message": "Organisation has no default workspace."},
+            detail={
+                "code": "invalid_default_workspace",
+                "message": "Organisation has no default workspace.",
+            },
         )
     await workspace_client.select_workspace(user.id, workspace)
 
@@ -376,7 +378,8 @@ async def list_workspaces(access: OrgAccess = Depends(require_org_role("member")
     status_code=status.HTTP_201_CREATED,
 )
 async def create_workspace(
-    payload: CreateWorkspaceRequest, access: OrgAccess = Depends(require_org_role("owner"))
+    payload: CreateWorkspaceRequest,
+    access: OrgAccess = Depends(require_org_role("owner")),
 ):
     try:
         workspace = await workspace_client.create_workspace(
@@ -390,7 +393,9 @@ async def create_workspace(
 
 
 @workspace_router.get("/{workspace_id}", response_model=WorkspaceSummary)
-async def get_workspace(access: WorkspaceAccess = Depends(require_workspace_role("viewer"))):
+async def get_workspace(
+    access: WorkspaceAccess = Depends(require_workspace_role("viewer")),
+):
     return access.workspace
 
 
@@ -436,7 +441,9 @@ async def change_workspace_member_role(
     payload: ChangeWorkspaceRoleRequest,
     access: WorkspaceAccess = Depends(require_workspace_role("admin")),
 ):
-    await workspace_client.set_workspace_role(user_id, access.workspace.id, payload.role)
+    await workspace_client.set_workspace_role(
+        user_id, access.workspace.id, payload.role
+    )
 
 
 @workspace_router.delete(

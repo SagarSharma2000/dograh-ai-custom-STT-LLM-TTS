@@ -139,7 +139,9 @@ def assert_can_change_organization_role(
     the same role without tripping the rule.
     """
     if current_role not in ORG_ROLE_RANK or new_role not in ORG_ROLE_RANK:
-        raise GovernanceError(f"Unknown organisation role: {current_role!r} -> {new_role!r}")
+        raise GovernanceError(
+            f"Unknown organisation role: {current_role!r} -> {new_role!r}"
+        )
     if current_role == new_role:
         return
     if current_role == "owner" and new_role != "owner" and owner_count <= 1:

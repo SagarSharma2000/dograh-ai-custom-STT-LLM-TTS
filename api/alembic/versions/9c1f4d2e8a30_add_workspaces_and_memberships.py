@@ -21,8 +21,8 @@ as workspace admins, matching the rule that an organisation owner is admin on
 every workspace without an explicit grant.
 """
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "9c1f4d2e8a30"
 down_revision = "d6a83e2b19f0"
@@ -117,6 +117,9 @@ def upgrade() -> None:
         ),
     )
     op.create_index(
+        "ix_organization_memberships_id", "organization_memberships", ["id"]
+    )
+    op.create_index(
         "ix_organization_memberships_org_role",
         "organization_memberships",
         ["organization_id", "role"],
@@ -154,6 +157,7 @@ def upgrade() -> None:
             "user_id", "workspace_id", name="uq_workspace_memberships_user_ws"
         ),
     )
+    op.create_index("ix_workspace_memberships_id", "workspace_memberships", ["id"])
     op.create_index(
         "ix_workspace_memberships_workspace", "workspace_memberships", ["workspace_id"]
     )
@@ -184,7 +188,9 @@ def upgrade() -> None:
         ),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("accepted_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("accepted_by", sa.Integer(), sa.ForeignKey("users.id"), nullable=True),
+        sa.Column(
+            "accepted_by", sa.Integer(), sa.ForeignKey("users.id"), nullable=True
+        ),
         sa.Column("revoked_at", sa.DateTime(timezone=True), nullable=True),
     )
     op.create_index(
@@ -195,7 +201,12 @@ def upgrade() -> None:
         postgresql_where=sa.text("accepted_at IS NULL AND revoked_at IS NULL"),
     )
     op.create_index(
-        "ix_organization_invitations_org", "organization_invitations", ["organization_id"]
+        "ix_organization_invitations_id", "organization_invitations", ["id"]
+    )
+    op.create_index(
+        "ix_organization_invitations_org",
+        "organization_invitations",
+        ["organization_id"],
     )
 
     op.create_table(
@@ -221,7 +232,9 @@ def upgrade() -> None:
     )
 
     # --- new columns on existing tables ---------------------------------
-    op.add_column("users", sa.Column("selected_workspace_id", sa.Integer(), nullable=True))
+    op.add_column(
+        "users", sa.Column("selected_workspace_id", sa.Integer(), nullable=True)
+    )
     op.create_foreign_key(
         "fk_users_selected_workspace_id",
         "users",
@@ -345,12 +358,16 @@ def downgrade() -> None:
     op.drop_column("users", "selected_workspace_id")
 
     op.drop_table("invitation_workspace_grants")
-    op.drop_index("ix_organization_invitations_org", table_name="organization_invitations")
+    op.drop_index(
+        "ix_organization_invitations_org", table_name="organization_invitations"
+    )
     op.drop_index(
         "uq_organization_invitations_live_email", table_name="organization_invitations"
     )
     op.drop_table("organization_invitations")
-    op.drop_index("ix_workspace_memberships_workspace", table_name="workspace_memberships")
+    op.drop_index(
+        "ix_workspace_memberships_workspace", table_name="workspace_memberships"
+    )
     op.drop_table("workspace_memberships")
     op.drop_index(
         "ix_organization_memberships_org_role", table_name="organization_memberships"

@@ -39,8 +39,7 @@ class WorkspaceClient(BaseDBClient):
                 select(OrganizationMembershipModel, OrganizationModel)
                 .join(
                     OrganizationModel,
-                    OrganizationModel.id
-                    == OrganizationMembershipModel.organization_id,
+                    OrganizationModel.id == OrganizationMembershipModel.organization_id,
                 )
                 .where(OrganizationMembershipModel.user_id == user_id)
                 .order_by(OrganizationModel.id)
@@ -201,7 +200,9 @@ class WorkspaceClient(BaseDBClient):
     async def set_org_role(self, user_id: int, organization_id: int, role: str) -> None:
         membership = await self.get_org_membership(user_id, organization_id)
         if membership is None:
-            raise rules.GovernanceError("That user is not a member of this organisation.")
+            raise rules.GovernanceError(
+                "That user is not a member of this organisation."
+            )
         rules.assert_can_change_organization_role(
             current_role=membership.role,
             new_role=role,

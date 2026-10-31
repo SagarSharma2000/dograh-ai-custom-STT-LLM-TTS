@@ -224,6 +224,7 @@ class APIKeyModel(Base):
         Index("ix_api_keys_organization_id", "organization_id"),
         Index("ix_api_keys_key_hash", "key_hash"),
         Index("ix_api_keys_active", "is_active"),
+        Index("ix_api_keys_workspace_id", "workspace_id"),
     )
 
 
@@ -354,6 +355,7 @@ class TelephonyConfigurationModel(Base):
             unique=True,
             postgresql_where=text("is_default_outbound = true"),
         ),
+        Index("ix_telephony_configurations_workspace_id", "workspace_id"),
     )
 
 
@@ -506,6 +508,7 @@ class TelephonyPhoneNumberModel(Base):
             unique=True,
             postgresql_where=text("is_default_caller_id = true"),
         ),
+        Index("ix_telephony_phone_numbers_workspace_id", "workspace_id"),
     )
 
 
@@ -785,6 +788,7 @@ class WorkflowRunModel(Base):
                 "is_completed IS TRUE AND (extra -> 'workflow_completion' ->> 'status') IN ('pending', 'running')"
             ),
         ),
+        Index("ix_workflow_runs_workspace_id", "workspace_id"),
     )
 
 
@@ -979,6 +983,7 @@ class CampaignModel(Base):
             "state",
             postgresql_where=text("state IN ('syncing', 'running', 'paused')"),
         ),
+        Index("ix_campaigns_workspace_id", "workspace_id"),
     )
 
 
@@ -1683,6 +1688,7 @@ class WorkspaceModel(Base):
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(
         DateTime(timezone=True),
+        nullable=False,
         default=lambda: datetime.now(UTC),
         server_default=text("now()"),
     )
@@ -1753,6 +1759,7 @@ class OrganizationMembershipModel(Base):
     invited_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(
         DateTime(timezone=True),
+        nullable=False,
         default=lambda: datetime.now(UTC),
         server_default=text("now()"),
     )
@@ -1791,6 +1798,7 @@ class WorkspaceMembershipModel(Base):
     granted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(
         DateTime(timezone=True),
+        nullable=False,
         default=lambda: datetime.now(UTC),
         server_default=text("now()"),
     )
@@ -1833,6 +1841,7 @@ class OrganizationInvitationModel(Base):
     invited_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(
         DateTime(timezone=True),
+        nullable=False,
         default=lambda: datetime.now(UTC),
         server_default=text("now()"),
     )
