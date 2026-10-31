@@ -3,9 +3,9 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+
 from api.db.organization_configuration_client import LEASE_COMPLETED, LEASE_PENDING
 from api.schemas.model_connections import ModelConfigurationSpec
-
 from api.services import organization_bootstrap as bootstrap
 
 ORG_ID = 42

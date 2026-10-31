@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 
 import redis.asyncio as aioredis
 from api.constants import REDIS_URL
-from api.db import db_client
 from api.enums import TelephonyCallStatus, WorkflowRunState
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
@@ -42,6 +41,7 @@ from fastapi import (
 from loguru import logger
 from pipecat.utils.run_context import set_current_run_id
 
+from api.db import db_client
 from api.services.telephony import ws_auth
 
 router = APIRouter()
@@ -368,7 +368,7 @@ async def voicelink_inbound_ws(websocket: WebSocket) -> None:
     run is pre-created by add_lead; the middle segment is the tenant, not a
     user id — see ``ws_auth.build_media_ws_url``) via the shared dispatcher,
     which routes to ``VoiceLinkProvider.handle_websocket``. INBOUND calls
-    connect here instead, to the bare bot URL (``/api/v1/telephony/ws``) with
+    connect here instead, to the bare bot WebSocket URL (no run id) with
     NO run id at all, so this handler reads the ``start`` event, routes by the
     called DID, creates the run itself, and runs the pipeline directly.
 

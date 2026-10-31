@@ -2,3 +2,7 @@ mypy==2.0.0
 watchfiles==1.1.1
 datamodel-code-generator==0.56.1
 twine==6.2.0
+# Pinned: the pre-PR drift check asserts `ruff format` produces no diff, so the
+# formatter version is part of the contract. Unpinned, a new ruff release makes
+# every open PR fail the format check at once.
+ruff==0.17.3

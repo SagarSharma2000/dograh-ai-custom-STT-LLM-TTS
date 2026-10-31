@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from pipecat.transcriptions.language import Language
+from pydantic import TypeAdapter
+
 from api.services.configuration.model_connections import model_connection_catalog
 from api.services.configuration.registry import (
     GROQ_STT_MODELS,
@@ -10,9 +13,6 @@ from api.services.configuration.registry import (
     ServiceType,
     STTConfig,
 )
-from pipecat.transcriptions.language import Language
-from pydantic import TypeAdapter
-
 from api.services.pipecat.service_factory import create_stt_service
 
 

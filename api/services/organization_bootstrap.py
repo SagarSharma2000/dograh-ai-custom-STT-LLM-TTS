@@ -15,6 +15,8 @@ racing itself.
 
 from datetime import timedelta
 
+from loguru import logger
+
 from api.constants import AUTH_PROVIDER, DEPLOYMENT_MODE
 from api.db import db_client
 from api.db.organization_configuration_client import LEASE_COMPLETED
@@ -25,7 +27,6 @@ from api.services.configuration.model_connections import (
 )
 from api.services.mps_billing import ensure_hosted_mps_billing_account_v2
 from api.services.mps_service_key_client import mps_service_key_client
-from loguru import logger
 
 MANAGED_SERVICE_KEY_NAME = "Default Dograh Model Service Key"
 MANAGED_CONNECTION_NAME = "Dograh"

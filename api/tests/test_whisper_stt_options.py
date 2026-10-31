@@ -4,13 +4,12 @@ from __future__ import annotations
 
 from unittest import TestCase
 
+from api.services.configuration.check_validity import UserConfigurationValidator
 from api.services.configuration.registry import (
     KrutrimSTTConfiguration,
     OpenRouterSTTConfiguration,
     ServiceProviders,
 )
-
-from api.services.configuration.check_validity import UserConfigurationValidator
 
 
 def test_openrouter_stt_configuration_defaults():

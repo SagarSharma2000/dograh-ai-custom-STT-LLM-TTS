@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.pipecat.audio_config import AudioConfig
-
 from api.services.pipecat.service_factory import create_tts_service
 
 

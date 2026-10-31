@@ -7,6 +7,18 @@ import json
 import uuid
 from typing import Optional
 
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Request,
+    WebSocket,
+)
+from loguru import logger
+from pipecat.utils.run_context import set_current_run_id
+from pydantic import BaseModel
+from starlette.websockets import WebSocketDisconnect
+
 from api.db import db_client
 from api.db.models import UserModel
 from api.enums import CallType, WorkflowRunMode, WorkflowRunState
@@ -20,6 +32,7 @@ from api.services.call_concurrency import (
     call_concurrency,
 )
 from api.services.quota_service import authorize_workflow_run_start
+from api.services.telephony import ws_auth
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.factory import (
     get_all_telephony_providers,
@@ -44,19 +57,6 @@ from api.utils.telephony_helper import (
     numbers_match,
     parse_webhook_request,
 )
-from fastapi import (
-    APIRouter,
-    Depends,
-    HTTPException,
-    Request,
-    WebSocket,
-)
-from loguru import logger
-from pipecat.utils.run_context import set_current_run_id
-from pydantic import BaseModel
-from starlette.websockets import WebSocketDisconnect
-
-from api.services.telephony import ws_auth
 
 router = APIRouter(prefix="/telephony")
 
