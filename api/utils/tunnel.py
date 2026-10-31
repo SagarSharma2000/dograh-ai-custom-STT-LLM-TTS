@@ -1,6 +1,7 @@
 """Utility for getting the cloudflared tunnel URL at runtime."""
 
 import asyncio
+import os
 import re
 from typing import Optional
 
@@ -44,6 +45,17 @@ class TunnelURLProvider:
         Returns:
             Optional[tuple[str, str]]: (https_url, wss_url) with full protocols, or None if not found
         """
+        # cloudflared is an optional Compose profile. Do not probe its DNS name
+        # in ordinary local deployments: repeated failed probes slow /health
+        # enough for the UI health check to time out and fill the logs.
+        if os.getenv("ENABLE_CLOUDFLARE_TUNNEL", "false").lower() not in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            return None
+
         try:
             # Try to connect to cloudflared metrics endpoint
             # The service name in docker-compose is 'cloudflared'

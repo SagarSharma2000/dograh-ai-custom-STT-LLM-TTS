@@ -1,0 +1,75 @@
+---
+title: "VoiceLink Integration"
+description: "Configure VoiceLink for voice communication in Dograh AI"
+---
+
+## Overview
+
+VoiceLink is a telephony provider widely used in India for conversational voice solutions. Dograh AI provides full support for VoiceLink, including:
+- Inbound and outbound voice calls over WebSocket (G.711 A-law @ 8 kHz)
+- Single WebSocket URL architecture for inbound and outbound calls
+- Call event webhook processing with duplicate terminal event suppression
+- Automatic credential renewal (when configured with username + password)
+
+## Prerequisites
+
+Before setting up VoiceLink integration, you'll need:
+- A VoiceLink account
+- Account credentials: **Username & Password** (recommended for auto-token refresh) or a **Static Bearer Token**
+- At least one VoiceLink DID (phone number)
+- A publicly accessible Dograh AI API domain with `https://` configured (`BACKEND_API_ENDPOINT`)
+
+## Key Architecture: Single WSS URL
+
+VoiceLink uses a single WebSocket URL endpoint:
+```
+wss://<your-dograh-domain>/api/v1/telephony/ws
+```
+
+- **Inbound calls:** VoiceLink connects to the bare URL (`/api/v1/telephony/ws`). Dograh inspects the initial stream parameters, routes the call to the workflow assigned to that DID, and executes the conversation.
+- **Outbound calls:** Dograh initiates outbound calls via VoiceLink's REST API (`POST /v1/add_lead`) and automatically supplies the run-scoped WebSocket URL (`/api/v1/telephony/ws/{workflow_id}/{organization_id}/{workflow_run_id}`).
+
+<Note>
+  Ensure `BACKEND_API_ENDPOINT` in your environment is set to `https://<your-dograh-domain>`. The WebSocket URL is automatically derived by replacing `https://` with `wss://`.
+</Note>
+
+## Configuration
+
+### Step 1: Configure in Dograh AI
+
+1. In Dograh AI, go to **Settings** → **Telephony** (or `/telephony-configurations`)
+2. Click **Add configuration**
+3. Select **VoiceLink** from the provider dropdown
+4. Enter your credentials:
+   - **Username** & **Password** (or **Bearer Token**)
+5. Click **Save Configuration**
+6. Open the newly created configuration and add your VoiceLink **DID Number(s)**:
+   - Set the phone number in standard format (e.g. `919484959244` or E.164 `+919484959244`)
+   - Assign an **Inbound Workflow** to the number for inbound call handling
+   - Designate a number as the default caller ID for outbound campaigns
+
+### Step 2: Configure VoiceLink Portal
+
+1. Log into your VoiceLink dashboard / portal
+2. Set the inbound stream/bot URL to:
+   ```
+   wss://<your-dograh-domain>/api/v1/telephony/ws
+   ```
+3. Save your configuration
+
+### Step 3: Verification
+
+You can verify your VoiceLink deployment using the verification script:
+```bash
+bash scripts/verify_voicelink.sh https://<your-dograh-domain> --token <YOUR_AUTH_TOKEN>
+```
+
+## Temporary protocol capture
+
+If a provider-side media connection needs investigation, set
+`VOICELINK_CAPTURE=1` on the API process and restart it. This emits redacted
+diagnostics for VoiceLink `POST /api/v1/telephony/inbound/run` JSON bodies and
+WebSocket upgrade attempts/close codes. Every logged JSON body value is capped
+at 40 characters, and secret/token fields are redacted. Disable the flag and
+restart immediately after collecting the trace; call metadata remains sensitive
+even with credentials and capability tokens redacted.

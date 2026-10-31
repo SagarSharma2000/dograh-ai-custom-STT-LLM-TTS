@@ -4,6 +4,7 @@ Shared functions used across the application.
 """
 
 import ipaddress
+import os
 import re
 
 from loguru import logger
@@ -151,17 +152,28 @@ async def get_backend_endpoints() -> tuple[str, str]:
         ValueError: If no endpoint URL can be determined or URL is invalid
     """
 
-    # If env var is explicitly set (even to empty/whitespace), validate it
-    if BACKEND_API_ENDPOINT is not None:
-        # Validate - this will raise for empty/whitespace
-        _validate_url(BACKEND_API_ENDPOINT)
+    # Resolve this on every call.  ``BACKEND_API_ENDPOINT`` is also exported by
+    # api.constants for legacy callers, but it is evaluated at process startup;
+    # inbound providers must not keep serving an old hostname after an operator
+    # changes the deployed environment/configuration.
+    if "BACKEND_API_ENDPOINT" in os.environ:
+        configured_endpoint = os.environ["BACKEND_API_ENDPOINT"]
+    elif "PUBLIC_BASE_URL" in os.environ:
+        configured_endpoint = os.environ["PUBLIC_BASE_URL"]
+    else:
+        configured_endpoint = BACKEND_API_ENDPOINT
 
-    if BACKEND_API_ENDPOINT:
+    # If an endpoint is explicitly configured (even to empty/whitespace), validate it
+    if configured_endpoint is not None:
+        # Validate - this will raise for empty/whitespace
+        _validate_url(configured_endpoint)
+
+    if configured_endpoint:
         # Non-public address (localhost or a private/reserved IP) - the host isn't
         # reachable from the internet, so prefer a running Cloudflare tunnel's URL.
-        if is_local_or_private_url(BACKEND_API_ENDPOINT):
+        if is_local_or_private_url(configured_endpoint):
             logger.debug(
-                f"BACKEND_API_ENDPOINT is not publicly reachable ({BACKEND_API_ENDPOINT}), checking tunnel URL"
+                f"BACKEND_API_ENDPOINT is not publicly reachable ({configured_endpoint}), checking tunnel URL"
             )
             try:
                 tunnel_urls = await TunnelURLProvider.get_tunnel_urls()
@@ -181,22 +193,22 @@ async def get_backend_endpoints() -> tuple[str, str]:
 
         try:
             # Parse the URL to validate and handle protocol
-            scheme = get_scheme(BACKEND_API_ENDPOINT)
+            scheme = get_scheme(configured_endpoint)
 
             if scheme:
-                http_url = BACKEND_API_ENDPOINT.rstrip("/")
+                http_url = configured_endpoint.rstrip("/")
                 ws_scheme = {"http": "ws", "https": "wss"}[scheme]
-                ws_url = BACKEND_API_ENDPOINT.rstrip("/").replace(scheme, ws_scheme, 1)
+                ws_url = configured_endpoint.rstrip("/").replace(scheme, ws_scheme, 1)
             else:
-                http_url = "http://" + BACKEND_API_ENDPOINT.rstrip("/")
-                ws_url = "ws://" + BACKEND_API_ENDPOINT.rstrip("/")
+                http_url = "http://" + configured_endpoint.rstrip("/")
+                ws_url = "ws://" + configured_endpoint.rstrip("/")
 
             return http_url, ws_url
 
         except Exception as e:
             # Case 4: Invalid URL format
             raise ValueError(
-                f"Invalid BACKEND_API_ENDPOINT format: '{BACKEND_API_ENDPOINT}' - {str(e)}"
+                f"Invalid BACKEND_API_ENDPOINT format: '{configured_endpoint}' - {str(e)}"
             )
 
     # Second priority: Query cloudflared tunnel URL when no environment variable is set

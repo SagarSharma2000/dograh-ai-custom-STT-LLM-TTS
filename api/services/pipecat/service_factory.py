@@ -96,6 +96,7 @@ from pipecat.services.google.vertex.llm import (
 )
 from pipecat.services.groq.llm import GroqLLMService as BaseGroqLLMService
 from pipecat.services.groq.llm import GroqLLMSettings
+from pipecat.services.groq.stt import GroqSTTService, GroqSTTSettings
 from pipecat.services.huggingface.llm import (
     HuggingFaceLLMService as BaseHuggingFaceLLMService,
 )
@@ -492,6 +493,13 @@ def _stt_configurable_settings(config, *, for_update: bool = False) -> dict[str,
         }
     if provider == ServiceProviders.CARTESIA:
         return {} if config.model == "ink-2" else {"language": language or "en"}
+    if provider == ServiceProviders.GROQ:
+        # Pipecat uses its language enum for known Whisper language codes, but
+        # accepts raw codes too so custom provider-supported codes still work.
+        try:
+            return {"language": Language(language or "en")}
+        except ValueError:
+            return {"language": language or "en"}
     if provider == ServiceProviders.SARVAM:
         if not language or language == "unknown":
             return {"language": None}
@@ -668,6 +676,38 @@ def create_stt_service(
             settings=OpenAISTTSettings(model=user_config.stt.model),
             should_interrupt=False,  # Let UserAggregator own interruption confirmation.
             **kwargs,
+        )
+    elif user_config.stt.provider == ServiceProviders.GROQ.value:
+        return GroqSTTService(
+            api_key=user_config.stt.api_key,
+            settings=GroqSTTSettings(
+                model=user_config.stt.model,
+                **configurable_settings,
+            ),
+            should_interrupt=False,  # Let UserAggregator own interruption confirmation.
+            sample_rate=audio_config.transport_in_sample_rate,
+        )
+    elif user_config.stt.provider in (
+        ServiceProviders.OPENROUTER.value,
+        ServiceProviders.KRUTRIM.value,
+    ):
+        # Both integrations use the existing OpenAI-compatible multipart
+        # audio-transcription client. Model and base URL are provider-specific.
+        provider = user_config.stt.provider
+        default_base_urls = {
+            ServiceProviders.OPENROUTER.value: "https://openrouter.ai/api/v1",
+            ServiceProviders.KRUTRIM.value: "https://cloud.olakrutrim.com/v1",
+        }
+        base_url = (
+            getattr(user_config.stt, "base_url", None)
+            or default_base_urls[provider]
+        )
+        _validate_runtime_service_url(base_url, "base_url")
+        return OpenAISTTService(
+            api_key=user_config.stt.api_key,
+            base_url=base_url,
+            settings=OpenAISTTSettings(model=user_config.stt.model),
+            should_interrupt=False,
         )
     elif user_config.stt.provider == ServiceProviders.GOOGLE.value:
         location = getattr(user_config.stt, "location", None) or "global"
@@ -1085,6 +1125,61 @@ def create_tts_service(
                 model=user_config.tts.model,
                 voice=user_config.tts.voice,
                 speed=user_config.tts.speed,
+            ),
+            text_filters=[xml_function_tag_filter],
+            skip_aggregator_types=["recording_router", "recording"],
+            silence_time_s=1.0,
+        )
+    elif user_config.tts.provider == ServiceProviders.RUMIK.value:
+        # Keep this import lazy so API startup still succeeds if a developer is
+        # running without the optional Rumik package installed.
+        try:
+            # pipecat-rumik versions through 0.1.4 import the old private
+            # ``pipecat.services.settings._NotGiven`` name. Pipecat moved the
+            # sentinel to the public ``pipecat.utils.types.NotGiven`` type;
+            # provide the legacy alias narrowly before importing the plugin.
+            from pipecat.services import settings as pipecat_settings
+            from pipecat.utils.types import NotGiven
+
+            if not hasattr(pipecat_settings, "_NotGiven"):
+                pipecat_settings._NotGiven = NotGiven
+            from pipecat_rumik import RumikTTSService
+        except ModuleNotFoundError as exc:
+            missing = exc.name or ""
+            if missing != "pipecat_rumik" and not missing.startswith("pipecat_rumik."):
+                raise
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Rumik AI TTS is not installed in this API image. Rebuild the "
+                    "Dograh API image after adding pipecat-rumik."
+                ),
+            ) from exc
+
+        # Rumik's API uses the model ID `mulberry` for Silk Mulberry 1.5 and
+        # emits 24 kHz mono PCM. Dograh's transport can resample it as needed.
+        settings_kwargs = {"model": user_config.tts.model}
+        for field_name in (
+            "voice",
+            "description",
+            "f0_up_key",
+            "temperature",
+            "top_p",
+            "top_k",
+            "repetition_penalty",
+            "max_new_tokens",
+        ):
+            value = getattr(user_config.tts, field_name, None)
+            if value is not None:
+                settings_kwargs[field_name] = value
+
+        return RumikTTSService(
+            api_key=user_config.tts.api_key,
+            gateway_url="https://silk-api.rumik.ai",
+            settings=RumikTTSService.Settings(**settings_kwargs),
+            sample_rate=24000,
+            full_response_aggregation=getattr(
+                user_config.tts, "full_response_aggregation", False
             ),
             text_filters=[xml_function_tag_filter],
             skip_aggregator_types=["recording_router", "recording"],

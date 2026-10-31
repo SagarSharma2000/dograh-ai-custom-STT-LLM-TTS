@@ -4,6 +4,12 @@ set -e
 ENV_FILE=".env"
 REGISTRY="${REGISTRY:-ghcr.io/dograh-hq}"
 ENABLE_TELEMETRY="${ENABLE_TELEMETRY:-true}"
+DO_BUILD=false
+for arg in "$@"; do
+    case "$arg" in
+        --build) DO_BUILD=true ;;
+    esac
+done
 
 fail() {
     echo "Error: $*" >&2
@@ -226,4 +232,8 @@ esac
 postgres_password="$(dotenv_value POSTGRES_PASSWORD || true)"
 sync_postgres_password "$postgres_password"
 
-REGISTRY="$REGISTRY" ENABLE_TELEMETRY="$ENABLE_TELEMETRY" docker compose --profile tunnel up --pull always
+if [[ "$DO_BUILD" == "true" ]]; then
+    REGISTRY="$REGISTRY" ENABLE_TELEMETRY="$ENABLE_TELEMETRY" docker compose --profile tunnel up --build
+else
+    REGISTRY="$REGISTRY" ENABLE_TELEMETRY="$ENABLE_TELEMETRY" docker compose --profile tunnel up --pull always
+fi

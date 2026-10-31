@@ -1,8 +1,9 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 
 from api.enums import WorkflowRunMode, WorkflowRunState
@@ -543,6 +544,121 @@ async def test_inbound_run_routes_exotel_without_account_id_by_called_number():
     )
     provider_instance.start_inbound_stream.assert_awaited_once()
     assert response == '{"url":"wss://x"}'
+
+
+@pytest.mark.asyncio
+async def test_voicelink_duplicate_inbound_webhooks_share_one_run_and_answer():
+    """Concurrent retries must not acquire another slot or create another run."""
+    request = SimpleNamespace(headers={}, url="https://api.example.com/inbound/run")
+    provider_class = SimpleNamespace(
+        PROVIDER_NAME="voicelink",
+        generate_validation_error_response=Mock(return_value="not-configured"),
+    )
+    normalized_data = SimpleNamespace(
+        provider="voicelink",
+        direction="inbound",
+        to_number="+919876543210",
+        from_number="+919812345678",
+        to_country="IN",
+        from_country="IN",
+        account_id=None,
+        call_id="same-voicelink-call",
+        raw_data={},
+    )
+    config = SimpleNamespace(
+        id=55,
+        organization_id=11,
+        name="VoiceLink",
+        credentials={},
+    )
+    phone_row = SimpleNamespace(
+        id=77, address="+919876543210", inbound_workflow_id=33
+    )
+    workflow = SimpleNamespace(id=33, user_id=99)
+    answer = Response(
+        content='{"status":"ok","websocket_url":"wss://original.example/ws"}',
+        media_type="application/json",
+    )
+    provider_instance = SimpleNamespace(
+        verify_inbound_signature=AsyncMock(return_value=True),
+        start_inbound_stream=AsyncMock(return_value=answer),
+    )
+    first_claim_started = asyncio.Event()
+    allow_run_creation = asyncio.Event()
+    answer_ready: asyncio.Future[Response] = asyncio.get_running_loop().create_future()
+    owner_claimed = False
+
+    async def claim(_call_id):
+        nonlocal owner_claimed
+        if not owner_claimed:
+            owner_claimed = True
+            return True, None
+        return False, await answer_ready
+
+    async def create_run(*_args, **_kwargs):
+        first_claim_started.set()
+        await allow_run_creation.wait()
+        return 999
+
+    async def store_answer(_call_id, cached_answer):
+        answer_ready.set_result(cached_answer)
+
+    with (
+        patch(
+            "api.routes.telephony.parse_webhook_request",
+            new=AsyncMock(return_value=({}, "raw-body")),
+        ),
+        patch(
+            "api.routes.telephony._detect_provider",
+            new=AsyncMock(return_value=provider_class),
+        ),
+        patch(
+            "api.routes.telephony.normalize_webhook_data",
+            return_value=normalized_data,
+        ),
+        patch("api.routes.telephony.db_client") as mock_db,
+        patch(
+            "api.routes.telephony.get_telephony_provider_by_id",
+            new=AsyncMock(return_value=provider_instance),
+        ),
+        patch(
+            "api.routes.telephony.get_backend_endpoints",
+            new=AsyncMock(
+                return_value=("https://api.example.test", "wss://api.example.test")
+            ),
+        ),
+        patch(
+            "api.routes.telephony.authorize_workflow_run_start",
+            new=AsyncMock(return_value=SimpleNamespace(has_quota=True)),
+        ),
+        patch("api.routes.telephony.call_concurrency") as mock_concurrency,
+        patch(
+            "api.routes.telephony._create_inbound_workflow_run", new=create_run
+        ),
+        patch("api.routes.telephony._claim_voicelink_inbound_answer", new=claim),
+        patch(
+            "api.routes.telephony._store_voicelink_inbound_answer",
+            new=store_answer,
+        ),
+        patch("api.routes.telephony._schedule_voicelink_inbound_connection_timeout"),
+    ):
+        mock_db.find_inbound_route_by_called_number = AsyncMock(
+            return_value=(config, phone_row)
+        )
+        mock_db.get_workflow = AsyncMock(return_value=workflow)
+        mock_concurrency.acquire_org_slot = AsyncMock(return_value=object())
+        mock_concurrency.bind_workflow_run = AsyncMock()
+
+        first = asyncio.create_task(handle_inbound_run(request))
+        await first_claim_started.wait()
+        duplicate = asyncio.create_task(handle_inbound_run(request))
+        allow_run_creation.set()
+        first_answer, duplicate_answer = await asyncio.gather(first, duplicate)
+
+    assert first_answer.body == duplicate_answer.body == answer.body
+    assert mock_concurrency.acquire_org_slot.await_count == 1
+    assert mock_concurrency.bind_workflow_run.await_count == 1
+    assert provider_instance.start_inbound_stream.await_count == 1
 
 
 @pytest.mark.asyncio

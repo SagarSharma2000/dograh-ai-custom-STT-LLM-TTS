@@ -111,6 +111,7 @@ class ServiceProviders(str, Enum):
     ASSEMBLYAI = "assemblyai"
     GLADIA = "gladia"
     RIME = "rime"
+    RUMIK = "rumik"
     MINIMAX = "minimax"
     GOOGLE_VERTEX = "google_vertex"
     OPENAI_REALTIME = "openai_realtime"
@@ -125,6 +126,7 @@ class ServiceProviders(str, Enum):
     LMNT = "lmnt"
     SPEECHIFY = "speechify"
     SONIOX = "soniox"
+    KRUTRIM = "krutrim"
 
 
 @dataclass(frozen=True)
@@ -171,6 +173,7 @@ class BaseServiceConfiguration(BaseModel):
         ServiceProviders.ASSEMBLYAI,
         ServiceProviders.GLADIA,
         ServiceProviders.RIME,
+        ServiceProviders.RUMIK,
         ServiceProviders.MINIMAX,
         ServiceProviders.GOOGLE_VERTEX,
         ServiceProviders.OPENAI_REALTIME,
@@ -186,6 +189,7 @@ class BaseServiceConfiguration(BaseModel):
         ServiceProviders.LMNT,
         ServiceProviders.SPEECHIFY,
         ServiceProviders.SONIOX,
+        ServiceProviders.KRUTRIM,
     ]
     api_key: str | list[str]
 
@@ -422,6 +426,12 @@ HOPPER_PROVIDER = Provider(
 GOOGLE_PROVIDER = Provider("google", "Google")
 GROQ_PROVIDER = Provider("groq", "Groq")
 OPENROUTER_PROVIDER = Provider("openrouter", "Open Router")
+KRUTRIM_PROVIDER = Provider(
+    "krutrim",
+    "Krutrim Cloud",
+    description="Krutrim Cloud AI Studio speech-to-text API.",
+    provider_docs_url="https://docs.cloud.olakrutrim.com/",
+)
 AZURE_OPENAI_PROVIDER = Provider("azure", "Azure OpenAI")
 DOGRAH_PROVIDER = Provider("dograh", "Dograh")
 AWS_BEDROCK_PROVIDER = Provider("aws_bedrock", "AWS Bedrock")
@@ -451,6 +461,12 @@ INWORLD_PROVIDER = Provider(
 SARVAM_PROVIDER = Provider("sarvam", "Sarvam")
 CAMB_PROVIDER = Provider("camb", "Camb.ai")
 RIME_PROVIDER = Provider("rime", "Rime")
+RUMIK_PROVIDER = Provider(
+    "rumik",
+    "Rumik AI",
+    description="Rumik Silk TTS; Silk Mulberry 1.5 uses the API model ID mulberry.",
+    provider_docs_url="https://docs.rumik.ai",
+)
 SPEECHMATICS_PROVIDER = Provider("speechmatics", "Speechmatics")
 ASSEMBLYAI_PROVIDER = Provider("assemblyai", "AssemblyAI")
 GLADIA_PROVIDER = Provider("gladia", "Gladia")
@@ -1711,6 +1727,77 @@ class RimeTTSConfiguration(BaseTTSConfiguration):
     )
 
 
+RUMIK_TTS_MODELS = ["mulberry", "muga"]
+
+
+@register_tts(provider=RUMIK_PROVIDER)
+class RumikTTSConfiguration(BaseTTSConfiguration):
+    provider: Literal[ServiceProviders.RUMIK] = ServiceProviders.RUMIK
+    model: Literal["mulberry", "muga"] = Field(
+        default="mulberry",
+        description=(
+            "Rumik Silk model identifier. Silk Mulberry 1.5 is exposed by the API "
+            "as 'mulberry'; keep this API value unchanged."
+        ),
+        json_schema_extra={
+            "option_labels": {
+                "mulberry": "Silk Mulberry 1.5 (recommended)",
+                "muga": "Silk Muga 1",
+            }
+        },
+    )
+    voice: str = Field(
+        default="ira",
+        description=(
+            "Rumik preset speaker (for example ira, siya, adam, or emma). "
+            "A custom speaker ID may also be entered."
+        ),
+        json_schema_extra={"allow_custom_input": True},
+    )
+    description: str = Field(
+        default=(
+            "a warm Indian voice, smooth timbre, conversational pacing, natural "
+            "pauses, clear Hinglish diction, like a friendly professional assistant"
+        ),
+        description=(
+            "Natural-language voice and delivery description. Silk Mulberry uses "
+            "this to steer the generated voice."
+        ),
+        json_schema_extra={"multiline": True},
+    )
+    f0_up_key: int | None = Field(
+        default=None,
+        description="Optional pitch shift in semitones. Leave blank to use the API default.",
+    )
+    temperature: float | None = Field(
+        default=None,
+        description="Optional sampling temperature. Blank uses the API default.",
+    )
+    top_p: float | None = Field(
+        default=None,
+        description="Optional nucleus sampling setting. Blank uses the API default.",
+    )
+    top_k: int | None = Field(
+        default=None,
+        description="Optional top-k sampling setting. Blank uses the API default.",
+    )
+    repetition_penalty: float | None = Field(
+        default=None,
+        description="Optional repetition penalty. Blank uses the API default.",
+    )
+    max_new_tokens: int | None = Field(
+        default=None,
+        description="Optional maximum generated audio tokens. Blank uses the API default.",
+    )
+    full_response_aggregation: bool = Field(
+        default=False,
+        description=(
+            "Buffer the complete assistant response before synthesis. Enabled can "
+            "improve whole-utterance prosody; disabled generally favors lower latency."
+        ),
+    )
+
+
 SPEACHES_TTS_MODELS = ["hexgrad/Kokoro-82M"]
 
 
@@ -2012,6 +2099,7 @@ TTSConfig = Annotated[
         SarvamTTSConfiguration,
         CambTTSConfiguration,
         RimeTTSConfiguration,
+        RumikTTSConfiguration,
         SpeachesTTSConfiguration,
         MiniMaxTTSConfiguration,
         AzureSpeechTTSConfiguration,
@@ -2133,6 +2221,97 @@ class OpenAISTTConfiguration(BaseSTTConfiguration):
     base_url: str = Field(
         default="https://api.openai.com/v1",
         description="Override only if using an OpenAI-compatible API (e.g. local STT, proxy).",
+    )
+
+
+GROQ_STT_MODELS = ["whisper-large-v3", "whisper-large-v3-turbo"]
+GROQ_STT_LANGUAGES = [
+    "en",
+    "hi",
+    "es",
+    "fr",
+    "de",
+    "it",
+    "pt",
+    "nl",
+    "ru",
+    "uk",
+    "zh",
+    "ja",
+    "ko",
+    "ar",
+    "bn",
+    "ur",
+]
+
+
+@register_stt(provider=GROQ_PROVIDER)
+class GroqSTTConfiguration(BaseSTTConfiguration):
+    provider: Literal[ServiceProviders.GROQ] = ServiceProviders.GROQ
+    model: str = Field(
+        default="whisper-large-v3",
+        description=(
+            "Groq-hosted Whisper STT model. whisper-large-v3 prioritizes "
+            "transcription accuracy; whisper-large-v3-turbo offers faster inference."
+        ),
+        json_schema_extra={
+            "examples": GROQ_STT_MODELS,
+            "allow_custom_input": True,
+        },
+    )
+    language: str = Field(
+        default="en",
+        description=(
+            "ISO 639-1 language code for transcription. "
+            "Whisper requires a language value."
+        ),
+        json_schema_extra={
+            "examples": GROQ_STT_LANGUAGES,
+            "allow_custom_input": True,
+        },
+    )
+
+
+OPENROUTER_STT_MODELS = ["openai/whisper-large-v3"]
+
+
+@register_stt(provider=OPENROUTER_PROVIDER)
+class OpenRouterSTTConfiguration(BaseSTTConfiguration):
+    provider: Literal[ServiceProviders.OPENROUTER] = ServiceProviders.OPENROUTER
+    model: str = Field(
+        default="openai/whisper-large-v3",
+        description="OpenRouter Whisper Large V3 transcription model.",
+        json_schema_extra={
+            "examples": OPENROUTER_STT_MODELS,
+            "allow_custom_input": True,
+        },
+    )
+    base_url: str = Field(
+        default="https://openrouter.ai/api/v1",
+        description="OpenRouter API base URL.",
+    )
+
+
+KRUTRIM_STT_MODELS = ["openai/whisper-large-v3"]
+
+
+@register_stt(provider=KRUTRIM_PROVIDER)
+class KrutrimSTTConfiguration(BaseSTTConfiguration):
+    provider: Literal[ServiceProviders.KRUTRIM] = ServiceProviders.KRUTRIM
+    model: str = Field(
+        default="openai/whisper-large-v3",
+        description="Krutrim Cloud Whisper Large V3 transcription model.",
+        json_schema_extra={
+            "examples": KRUTRIM_STT_MODELS,
+            "allow_custom_input": True,
+        },
+    )
+    base_url: str = Field(
+        default="https://cloud.olakrutrim.com/v1",
+        description=(
+            "Krutrim Cloud AI Studio API base URL for OpenAI-compatible STT. "
+            "Change this only if your account documentation specifies another URL."
+        ),
     )
 
 
@@ -2496,6 +2675,9 @@ STTConfig = Annotated[
         DeepgramSTTConfiguration,
         CartesiaSTTConfiguration,
         OpenAISTTConfiguration,
+        GroqSTTConfiguration,
+        OpenRouterSTTConfiguration,
+        KrutrimSTTConfiguration,
         GoogleSTTConfiguration,
         DograhSTTService,
         SpeechmaticsSTTConfiguration,

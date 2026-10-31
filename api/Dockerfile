@@ -32,9 +32,12 @@ RUN --mount=type=bind,source=api/requirements.txt,target=/tmp/req.txt \
 # opencv-python-headless. The non-headless build links against X11/Qt
 # (libxcb*); without those shared libs in the image, `import cv2` fails at
 # runtime.
+# pipecat-rumik 0.1.4 is required for the bundled Pipecat version; 0.1.3
+# imports the removed private pipecat.services.settings._NotGiven symbol.
 RUN --mount=type=bind,source=pipecat,target=/tmp/pipecat,rw \
     --mount=type=cache,target=/root/.cache/uv \
     uv pip install '/tmp/pipecat[cartesia,deepgram,openai,elevenlabs,groq,google,azure,sarvam,soundfile,silero,webrtc,speechmatics,openrouter,camb,mcp,inworld,smallest,aws-nova-sonic]' \
+ && uv pip install --no-deps 'pipecat-rumik==0.1.4' \
  && uv pip uninstall opencv-python \
  && uv pip install opencv-python-headless
 
@@ -155,6 +158,10 @@ COPY --chown=dograh:dograh \
      ./scripts/run_campaign_orchestrator.sh \
      ./scripts/drain_web.sh \
      ./scripts/
+
+# A Windows checkout may retain CRLF line endings.  Normalize the executable
+# shell scripts in the Linux image so their shebangs remain valid.
+RUN sed -i 's/\r$//' ./scripts/*.sh
 
 # ts_validator Node deps (built in ts-deps stage with full node:22-slim image).
 # The validator runs as a short-lived subprocess from api/mcp_server/ts_bridge.py.

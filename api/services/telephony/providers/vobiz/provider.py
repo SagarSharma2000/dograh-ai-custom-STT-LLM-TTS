@@ -791,19 +791,88 @@ class VobizProvider(TelephonyProvider):
         timeout: int = 30,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """
-        Vobiz provider does not support call transfers.
+        """Dial the transfer destination into a Vobiz conference.
 
-        Raises:
-            NotImplementedError: Vobiz call transfers are yet to be implemented
+        Vobiz follows the Plivo-compatible Voice API contract: the destination
+        receives VobizXML when it answers, which joins it to a conference.  The
+        media transport redirects the original live call to that same XML only
+        after the answer callback has confirmed the destination is available.
         """
-        raise NotImplementedError("Vobiz provider does not support call transfers")
+        if not self.validate_config():
+            raise ValueError("Vobiz provider not properly configured")
+
+        from_number = self.select_from_number()
+        if not from_number:
+            raise ValueError("No Vobiz caller ID is configured for call transfer")
+
+        backend_endpoint, _ = await get_backend_endpoints()
+        answer_url = (
+            f"{backend_endpoint}/api/v1/telephony/vobiz/transfer-xml/"
+            f"{conference_name}/{transfer_id}"
+        )
+        hangup_url = (
+            f"{backend_endpoint}/api/v1/telephony/vobiz/transfer-result/"
+            f"{transfer_id}"
+        )
+        payload = {
+            "to": destination.lstrip("+"),
+            "from": from_number.lstrip("+"),
+            "answer_url": answer_url,
+            "answer_method": "POST",
+            "hangup_url": hangup_url,
+            "hangup_method": "POST",
+            "ring_timeout": timeout,
+        }
+        payload.update(kwargs)
+        headers = {
+            "X-Auth-ID": self.auth_id,
+            "X-Auth-Token": self.auth_token,
+            "Content-Type": "application/json",
+        }
+        endpoint = f"{self.base_url}/v1/Account/{self.auth_id}/Call/"
+
+        masked_destination = (
+            f"***{destination[-4:]}" if len(destination) > 4 else "***"
+        )
+        logger.info(
+            "[Vobiz Transfer] Dialing {} into conference {} (transfer_id={})",
+            masked_destination,
+            conference_name,
+            transfer_id,
+        )
+        async with aiohttp.ClientSession() as session:
+            async with session.post(endpoint, json=payload, headers=headers) as response:
+                response_text = await response.text()
+                if response.status not in (200, 201, 202):
+                    logger.error(
+                        "[Vobiz Transfer] Destination dial failed: HTTP {}",
+                        response.status,
+                    )
+                    raise RuntimeError(
+                        f"Vobiz transfer dial failed with HTTP {response.status}"
+                    )
+                try:
+                    response_data = json.loads(response_text)
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError("Vobiz transfer returned invalid JSON") from exc
+
+        call_sid = (
+            response_data.get("request_uuid")
+            or response_data.get("RequestUUID")
+            or response_data.get("call_uuid")
+            or response_data.get("CallUUID")
+        )
+        if not call_sid:
+            raise RuntimeError("Vobiz transfer response did not include a call identifier")
+        return {
+            "call_sid": str(call_sid),
+            "status": response_data.get("status", "queued"),
+            "provider": self.PROVIDER_NAME,
+            "from_number": from_number,
+            "to_number": destination,
+            "raw_response": response_data,
+        }
 
     def supports_transfers(self) -> bool:
-        """
-        Vobiz does not support call transfers.
-
-        Returns:
-            False - Vobiz provider does not support call transfers
-        """
-        return False
+        """Vobiz supports conference-based transfers through its Voice API."""
+        return True

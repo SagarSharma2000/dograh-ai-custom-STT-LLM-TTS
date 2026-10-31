@@ -40,6 +40,10 @@ from api.services.telephony.providers.vonage.config import (
 from api.services.telephony.providers.whatsapp.config import (
     WhatsAppConfigurationRequest,
 )
+from api.services.telephony.providers.voicelink.config import (
+    VoiceLinkConfigurationRequest,
+    VoiceLinkConfigurationResponse,
+)
 from api.services.telephony.registry import (
     ProviderConnectivity,
     ProviderSetupChecklist,
@@ -59,6 +63,7 @@ TelephonyConfigRequest = Annotated[
         VobizConfigurationRequest,
         VonageConfigurationRequest,
         WhatsAppConfigurationRequest,
+        VoiceLinkConfigurationRequest,
     ],
     Field(discriminator="provider"),
 ]
@@ -206,4 +211,6 @@ __all__ = [
     "VobizConfigurationRequest",
     "VonageConfigurationRequest",
     "WhatsAppConfigurationRequest",
+    "VoiceLinkConfigurationRequest",
+    "VoiceLinkConfigurationResponse",
 ]

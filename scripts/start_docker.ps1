@@ -1,3 +1,7 @@
+param(
+    [switch]$Build
+)
+
 $ErrorActionPreference = 'Stop'
 
 $EnvFile = '.env'
@@ -214,7 +218,11 @@ Write-Host ''
 Write-Host "Docker registry: $Registry"
 Write-Host ''
 Write-Host 'This will run:'
-Write-Host "  `$env:REGISTRY = '$Registry'; `$env:ENABLE_TELEMETRY = '$EnableTelemetry'; docker compose --profile tunnel up --pull always"
+if ($Build) {
+    Write-Host "  `$env:REGISTRY = '$Registry'; `$env:ENABLE_TELEMETRY = '$EnableTelemetry'; docker compose --profile tunnel up --build"
+} else {
+    Write-Host "  `$env:REGISTRY = '$Registry'; `$env:ENABLE_TELEMETRY = '$EnableTelemetry'; docker compose --profile tunnel up --pull always"
+}
 Write-Host ''
 Write-Host 'Note: by default this starts a public *.trycloudflare.com quick tunnel to the API'
 Write-Host '(for inbound telephony webhooks), and signup is enabled. After creating your first'
@@ -231,7 +239,11 @@ if ($answer -match '^[Nn]') {
 $env:REGISTRY = $Registry
 $env:ENABLE_TELEMETRY = $EnableTelemetry
 Sync-PostgresPassword -Password (Get-DotEnvValue -Path $EnvFile -Key 'POSTGRES_PASSWORD')
-docker compose --profile tunnel up --pull always
+if ($Build) {
+    docker compose --profile tunnel up --build
+} else {
+    docker compose --profile tunnel up --pull always
+}
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

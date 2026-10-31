@@ -313,6 +313,45 @@ class RateLimiter:
         stale_cutoff = time.time() - self.stale_call_timeout
         return await redis_client.zcount(FLEET_CONCURRENT_KEY, stale_cutoff, "+inf")
 
+    async def cleanup_stale_concurrent_slots(self) -> int:
+        """Remove expired entries from every concurrent-call ZSET.
+
+        Admission also trims the particular org it touches, but inactive orgs
+        would otherwise retain expired members until their Redis key TTL.  The
+        scheduled sweep makes that recovery observable and keeps the fleet
+        mirror in sync even when no new calls arrive.
+        """
+        redis_client = await self._get_redis()
+        stale_cutoff = time.time() - self.stale_call_timeout
+        removed_total = 0
+
+        async for key in redis_client.scan_iter(match="concurrent_calls:*"):
+            stale_members = await redis_client.zrangebyscore(key, 0, stale_cutoff)
+            if not stale_members:
+                continue
+            removed = await redis_client.zremrangebyscore(key, 0, stale_cutoff)
+            if removed:
+                removed_total += int(removed)
+                logger.info(
+                    f"Removed {removed} stale concurrent-call slot(s) from {key}: "
+                    f"{', '.join(stale_members)}"
+                )
+
+        stale_fleet_members = await redis_client.zrangebyscore(
+            FLEET_CONCURRENT_KEY, 0, stale_cutoff
+        )
+        if stale_fleet_members:
+            removed = await redis_client.zremrangebyscore(
+                FLEET_CONCURRENT_KEY, 0, stale_cutoff
+            )
+            if removed:
+                removed_total += int(removed)
+                logger.info(
+                    f"Removed {removed} stale concurrent-call slot(s) from "
+                    f"{FLEET_CONCURRENT_KEY}: {', '.join(stale_fleet_members)}"
+                )
+        return removed_total
+
     async def store_workflow_slot_mapping(
         self, workflow_run_id: int, organization_id: int, slot_id: str
     ) -> bool:

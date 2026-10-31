@@ -6,6 +6,7 @@ export const WORKFLOW_RUN_MODES = {
     TWILIO: 'twilio',
     VONAGE: 'vonage',
     VOBIZ: 'vobiz',
+    VOICELINK: 'voicelink',
     CLOUDONIX: 'cloudonix',
     EXOTEL: 'exotel',
     WEBRTC: 'webrtc',

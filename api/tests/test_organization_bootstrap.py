@@ -96,8 +96,11 @@ def catalog(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_completed_sentinel_short_circuits(state, lease, mps, catalog, sip):
+async def test_completed_sentinel_short_circuits_when_managed_sip_exists(
+    state, lease, mps, catalog, sip, sip_present
+):
     state.sentinel = {"status": LEASE_COMPLETED}
+    sip_present.return_value = True
 
     assert await bootstrap.ensure_organization_bootstrapped(
         ORG_ID, created_by=CREATED_BY
@@ -107,6 +110,34 @@ async def test_completed_sentinel_short_circuits(state, lease, mps, catalog, sip
     mps.assert_not_awaited()
     sip.assert_not_awaited()
     bootstrap.db_client.get_configuration_values.assert_awaited_once()
+    sip_present.assert_awaited_once_with(ORG_ID)
+
+
+@pytest.mark.asyncio
+async def test_completed_sentinel_repairs_deleted_managed_sip(
+    monkeypatch, state, lease, mps, catalog, sip, sip_present
+):
+    """Deleting the managed entry must not permanently disable SIP for an org."""
+    state.sentinel = {"status": LEASE_COMPLETED}
+    state.default = EXISTING_DEFAULT
+    sip_present.return_value = False
+    delete_sentinel = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        bootstrap.db_client, "delete_configuration", delete_sentinel
+    )
+
+    assert await bootstrap.ensure_organization_bootstrapped(
+        ORG_ID, created_by=CREATED_BY
+    )
+
+    delete_sentinel.assert_awaited_once_with(ORG_ID, bootstrap._BOOTSTRAP_KEY)
+    lease.claim.assert_awaited_once()
+    mps.assert_not_awaited()
+    catalog.assert_not_awaited()
+    sip.assert_awaited_once_with(ORG_ID, created_by=CREATED_BY)
+    lease.complete.assert_awaited_once_with(
+        ORG_ID, bootstrap._BOOTSTRAP_KEY, LEASE_OWNER_TOKEN
+    )
 
 
 @pytest.mark.asyncio

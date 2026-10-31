@@ -210,6 +210,16 @@ class TestGetBackendEndpointsWithEnvVar:
                 assert ws_url == "ws://localhost:8000"
 
     @pytest.mark.asyncio
+    async def test_uses_current_environment_value_without_restart(self, monkeypatch):
+        """Inbound answer URLs must not retain the startup-time hostname."""
+        monkeypatch.setenv("BACKEND_API_ENDPOINT", "https://new-public.example")
+
+        http_url, ws_url = await get_backend_endpoints()
+
+        assert http_url == "https://new-public.example"
+        assert ws_url == "wss://new-public.example"
+
+    @pytest.mark.asyncio
     async def test_127_tunnel_exception_falls_back(self):
         """Test that tunnel exceptions fall back to 127.0.0.1 endpoint."""
         with patch("api.utils.common.BACKEND_API_ENDPOINT", "http://127.0.0.1:8000"):

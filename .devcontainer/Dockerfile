@@ -48,6 +48,7 @@ RUN --mount=type=bind,source=pipecat,target=/tmp/pipecat,rw \
     --mount=type=cache,target=/root/.cache/uv \
     uv pip install '/tmp/pipecat[cartesia,deepgram,openai,elevenlabs,groq,google,azure,sarvam,soundfile,silero,webrtc,speechmatics,openrouter,camb,mcp,inworld,smallest]' \
  && uv pip install --group /tmp/pipecat/pyproject.toml:dev \
+ && uv pip install --no-deps 'pipecat-rumik==0.1.3' \
  && uv pip uninstall opencv-python \
  && uv pip install opencv-python-headless
 

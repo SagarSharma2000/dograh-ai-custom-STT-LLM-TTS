@@ -62,6 +62,7 @@ from api.tasks.campaign_tasks import (
     process_campaign_batch,
     sync_campaign_source,
 )
+from api.tasks.call_concurrency_cleanup import sweep_stale_concurrent_call_slots
 from api.tasks.knowledge_base_processing import process_knowledge_base_document
 from api.tasks.run_integrations import run_integrations_post_workflow_run
 from api.tasks.text_chat_completion import finalize_completed_text_chat
@@ -88,6 +89,14 @@ class WorkerSettings:
         finalize_completed_text_chat,
     ]
     cron_jobs = [
+        # Slots are normally released by call completion paths. Sweep entries
+        # older than the maximum call duration after worker/process failures.
+        cron(
+            sweep_stale_concurrent_call_slots,
+            minute=set(range(0, 60, 5)),
+            second=45,
+            run_at_startup=True,
+        ),
         cron(
             sweep_workflow_completions,
             minute=set(range(0, 60, 15)),

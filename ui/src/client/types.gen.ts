@@ -4722,7 +4722,9 @@ export type TelephonyConfigurationCreateRequest = {
         provider: 'vonage';
     } & VonageConfigurationRequest) | ({
         provider: 'whatsapp';
-    } & WhatsAppConfigurationRequest);
+    } & WhatsAppConfigurationRequest) | ({
+        provider: 'voicelink';
+    } & VoiceLinkConfigurationRequest);
 };
 
 /**
@@ -4902,7 +4904,9 @@ export type TelephonyConfigurationUpdateRequest = {
         provider: 'vonage';
     } & VonageConfigurationRequest) | ({
         provider: 'whatsapp';
-    } & WhatsAppConfigurationRequest) | null;
+    } & WhatsAppConfigurationRequest) | ({
+        provider: 'voicelink';
+    } & VoiceLinkConfigurationRequest) | null;
 };
 
 /**
@@ -6479,6 +6483,60 @@ export type WhatsAppConfigurationRequest = {
      * App secret used to verify webhook signatures
      */
     app_secret: string;
+};
+
+/**
+ * VoiceLinkConfigurationRequest
+ *
+ * Request schema for VoiceLink configuration.
+ */
+export type VoiceLinkConfigurationRequest = {
+    /**
+     * Provider
+     */
+    provider?: 'voicelink';
+    /**
+     * Api Base
+     *
+     * VoiceLink API base URL
+     */
+    api_base?: string;
+    /**
+     * Username
+     *
+     * VoiceLink account username.
+     */
+    username?: string | null;
+    /**
+     * Password
+     *
+     * VoiceLink account password
+     */
+    password?: string | null;
+    /**
+     * Bearer Token
+     *
+     * Static VoiceLink bearer token.
+     */
+    bearer_token?: string | null;
+    /**
+     * Did Number
+     *
+     * Optional caller-id fallback
+     */
+    did_number?: string | null;
+    /**
+     * From Numbers
+     *
+     * DID addresses for this config.
+     */
+    from_numbers?: Array<string>;
+    /**
+     * Client Id
+     *
+     * Optional VoiceLink client ID.
+     */
+    client_id?: string | null;
 };
 
 /**

@@ -6,6 +6,7 @@ provider registry — see ProviderSpec.router.
 
 import json
 from datetime import UTC, datetime
+from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
@@ -13,6 +14,7 @@ from pipecat.utils.run_context import set_current_run_id
 from starlette.responses import HTMLResponse
 
 from api.db import db_client
+from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.factory import (
     get_telephony_provider_for_run,
 )
@@ -20,12 +22,37 @@ from api.services.telephony.status_processor import (
     StatusCallbackRequest,
     _process_status_update,
 )
+from api.services.telephony.transfer_event_protocol import (
+    TransferEvent,
+    TransferEventType,
+)
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_helper import (
     parse_webhook_request,
 )
 
 router = APIRouter()
+
+
+def _transfer_hangup_xml() -> HTMLResponse:
+    return HTMLResponse(
+        content='<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>',
+        media_type="application/xml",
+    )
+
+
+def _transfer_conference_xml(conference_name: str) -> HTMLResponse:
+    safe_name = escape(conference_name)
+    return HTMLResponse(
+        content=(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<Response><Speak>You have answered a transfer call. "
+            "Connecting you now.</Speak>"
+            f'<Conference endConferenceOnExit="true">{safe_name}</Conference>'
+            "</Response>"
+        ),
+        media_type="application/xml",
+    )
 
 
 async def _verify_vobiz_callback(
@@ -330,3 +357,139 @@ async def handle_vobiz_hangup_callback_by_workflow(
             f"[run {workflow_run_id}] Error processing Vobiz hangup callback: {e}"
         )
         return {"status": "error", "message": str(e)}
+
+
+@router.post(
+    "/vobiz/transfer-xml/{conference_name}/{transfer_id}", include_in_schema=False
+)
+async def handle_vobiz_transfer_xml(
+    conference_name: str, transfer_id: str, request: Request
+):
+    """Place a Vobiz transfer leg into the transfer conference.
+
+    The destination's answer callback is the authoritative indication that it
+    answered. Once that is recorded, pipeline teardown redirects the original
+    call to this same endpoint through ``VobizConferenceStrategy``.
+    """
+    callback_data, raw_body = await parse_webhook_request(request)
+    manager = await get_call_transfer_manager()
+    transfer = await manager.get_transfer_context(transfer_id)
+    if not transfer or conference_name != transfer.conference_name:
+        return _transfer_hangup_xml()
+
+    workflow_run = await db_client.get_workflow_run_by_id(transfer.workflow_run_id)
+    if not workflow_run:
+        return _transfer_hangup_xml()
+    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
+    if not workflow:
+        return _transfer_hangup_xml()
+    provider = await get_telephony_provider_for_run(
+        workflow_run, workflow.organization_id
+    )
+    try:
+        await _verify_vobiz_callback(
+            provider,
+            str(request.url),
+            callback_data,
+            dict(request.headers),
+            raw_body,
+            log_prefix=f"[Vobiz Transfer {transfer_id}]",
+        )
+    except HTTPException:
+        return _transfer_hangup_xml()
+
+    is_original_leg = request.query_params.get("leg") == "aleg"
+    if not is_original_leg:
+        destination_call_uuid = (
+            callback_data.get("CallUUID") or callback_data.get("call_uuid") or ""
+        )
+        if destination_call_uuid:
+            transfer.call_sid = destination_call_uuid
+            await manager.store_transfer_context(transfer)
+        if await manager.claim_transfer_step(transfer_id, "destination_answered"):
+            await manager.publish_transfer_event(
+                TransferEvent(
+                    type=TransferEventType.DESTINATION_ANSWERED,
+                    transfer_id=transfer_id,
+                    original_call_sid=transfer.original_call_sid,
+                    transfer_call_sid=destination_call_uuid,
+                    conference_name=transfer.conference_name,
+                    status="success",
+                    action="destination_answered",
+                    message="Vobiz transfer destination answered.",
+                )
+            )
+
+    return _transfer_conference_xml(transfer.conference_name)
+
+
+@router.post("/vobiz/transfer-result/{transfer_id}", include_in_schema=False)
+async def handle_vobiz_transfer_result(transfer_id: str, request: Request):
+    """Handle terminal callbacks for a Vobiz transfer destination leg."""
+    callback_data, raw_body = await parse_webhook_request(request)
+    manager = await get_call_transfer_manager()
+    transfer = await manager.get_transfer_context(transfer_id)
+    if not transfer:
+        return {"status": "ignored", "reason": "invalid_transfer_id"}
+
+    workflow_run = await db_client.get_workflow_run_by_id(transfer.workflow_run_id)
+    if not workflow_run:
+        return {"status": "ignored", "reason": "invalid_run"}
+    workflow = await db_client.get_workflow_by_id(workflow_run.workflow_id)
+    if not workflow:
+        return {"status": "ignored", "reason": "invalid_workflow"}
+    provider = await get_telephony_provider_for_run(
+        workflow_run, workflow.organization_id
+    )
+    try:
+        await _verify_vobiz_callback(
+            provider,
+            str(request.url),
+            callback_data,
+            dict(request.headers),
+            raw_body,
+            log_prefix=f"[Vobiz Transfer {transfer_id}]",
+        )
+    except HTTPException:
+        return {"status": "error", "reason": "invalid_signature"}
+
+    cause = (
+        callback_data.get("HangupCause")
+        or callback_data.get("hangup_cause")
+        or callback_data.get("CallStatus")
+        or callback_data.get("call_status")
+        or ""
+    ).upper()
+    if not cause:
+        return {"status": "pending"}
+    if cause in {"NORMAL_CLEARING", "COMPLETED"}:
+        await manager.remove_transfer_context(transfer_id)
+        return {"status": "success"}
+
+    reason = "busy" if cause in {"USER_BUSY", "BUSY"} else "no_answer"
+    if cause not in {"USER_BUSY", "BUSY", "NO_ANSWER", "ORIGINATOR_CANCEL"}:
+        reason = "call_failed"
+    if await manager.claim_transfer_step(transfer_id, "failure_reported"):
+        await manager.publish_transfer_event(
+            TransferEvent(
+                type=TransferEventType.TRANSFER_FAILED,
+                transfer_id=transfer_id,
+                original_call_sid=transfer.original_call_sid,
+                transfer_call_sid=(
+                    callback_data.get("CallUUID")
+                    or callback_data.get("call_uuid")
+                    or transfer.call_sid
+                ),
+                conference_name=transfer.conference_name,
+                status="transfer_failed",
+                action="transfer_failed",
+                reason=reason,
+                message=(
+                    "The transfer call was not answered."
+                    if reason == "no_answer"
+                    else f"Vobiz transfer call failed: {cause}"
+                ),
+            )
+        )
+    await manager.remove_transfer_context(transfer_id)
+    return {"status": "success"}

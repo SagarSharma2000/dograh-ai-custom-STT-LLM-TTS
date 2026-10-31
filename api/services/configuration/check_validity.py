@@ -56,6 +56,7 @@ class UserConfigurationValidator:
             ServiceProviders.DEEPGRAM.value: self._check_deepgram_api_key,
             ServiceProviders.GROQ.value: self._check_groq_api_key,
             ServiceProviders.OPENROUTER.value: self._check_openrouter_api_key,
+            ServiceProviders.KRUTRIM.value: self._check_krutrim_api_key,
             ServiceProviders.INWORLD.value: self._check_inworld_api_key,
             ServiceProviders.ELEVENLABS.value: self._validate_elevenlabs_api_key,
             ServiceProviders.GOOGLE.value: self._check_google_api_key,
@@ -81,6 +82,7 @@ class UserConfigurationValidator:
             ServiceProviders.GLADIA.value: self._check_gladia_api_key,
             ServiceProviders.SONIOX.value: self._check_soniox_api_key,
             ServiceProviders.RIME.value: self._check_rime_api_key,
+            ServiceProviders.RUMIK.value: self._check_rumik_api_key,
             ServiceProviders.MINIMAX.value: self._check_minimax_api_key,
             ServiceProviders.SMALLEST.value: self._check_smallest_api_key,
             ServiceProviders.XAI.value: self._check_xai_api_key,
@@ -423,6 +425,13 @@ class UserConfigurationValidator:
     def _check_openrouter_api_key(self, model: str, api_key: str) -> bool:
         return True
 
+    def _check_krutrim_api_key(self, model: str, api_key: str) -> bool:
+        # The Krutrim Whisper endpoint's exact auth probe is not documented here.
+        # The first transcription call will surface invalid keys/model access.
+        if not api_key or not api_key.strip():
+            raise ValueError("Krutrim Cloud API key is required.")
+        return True
+
     def _check_inworld_api_key(self, model: str, api_key: str) -> bool:
         try:
             response = httpx.get(
@@ -585,6 +594,49 @@ class UserConfigurationValidator:
 
     def _check_rime_api_key(self, model: str, api_key: str) -> bool:
         return True
+
+    def _check_rumik_api_key(self, model: str, api_key: str) -> bool:
+        """Authenticate against Silk with a punctuation-only, non-billable request.
+
+        Silk documents punctuation-only text as INVALID_TEXT and not charged.
+        That lets the provider-connection form check the key without generating
+        audio or incurring synthesis usage.
+        """
+        try:
+            response = httpx.post(
+                "https://silk-api.rumik.ai/v1/tts",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={"model": "mulberry", "text": "."},
+                timeout=10.0,
+            )
+        except httpx.RequestError as exc:
+            raise ValueError(
+                "Could not connect to Rumik AI. Check network access and try again."
+            ) from exc
+
+        if response.status_code in (401, 403):
+            raise ValueError(
+                "Rumik AI rejected this API key or it does not have permission to use Silk."
+            )
+        if response.status_code in (200, 402, 429):
+            # 200 is unexpected for punctuation-only input, but still confirms
+            # auth. 402/429 indicate an account/quota limit rather than bad auth.
+            return True
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        if response.status_code == 400 and payload.get("code") == "INVALID_TEXT":
+            return True
+        if response.status_code >= 500:
+            raise ValueError(
+                "Rumik AI returned a server error while validating the API key. Try again later."
+            )
+        raise ValueError(
+            f"Rumik AI rejected the connection check (HTTP {response.status_code}). "
+            "Verify the API key and Silk account access."
+        )
+
 
     def _check_minimax_api_key(self, model: str, api_key: str) -> bool:
         return True

@@ -373,6 +373,65 @@ async def _detect_provider(webhook_data: dict, headers: dict):
     return None
 
 
+async def _claim_voicelink_inbound_answer(call_id: str):
+    """Lazy provider-local import keeps other inbound providers untouched."""
+    from api.services.telephony.providers.voicelink.routes import claim_inbound_answer
+
+    return await claim_inbound_answer(call_id)
+
+
+async def _store_voicelink_inbound_answer(call_id: str, answer) -> None:
+    from api.services.telephony.providers.voicelink.routes import store_inbound_answer
+
+    await store_inbound_answer(call_id, answer)
+
+
+async def _discard_voicelink_pending_answer(call_id: str) -> None:
+    from api.services.telephony.providers.voicelink.routes import (
+        discard_pending_inbound_answer,
+    )
+
+    await discard_pending_inbound_answer(call_id)
+
+
+def _schedule_voicelink_inbound_connection_timeout(workflow_run_id: int) -> None:
+    from api.services.telephony.providers.voicelink.routes import (
+        schedule_inbound_connection_timeout,
+    )
+
+    schedule_inbound_connection_timeout(workflow_run_id)
+
+
+def _capture_voicelink_inbound_body(raw_body: str | bytes) -> None:
+    """Temporary provider-local capture, deliberately off unless opted in."""
+    from api.services.telephony.providers.voicelink.diagnostics import (
+        capture_inbound_run_body,
+    )
+
+    capture_inbound_run_body(raw_body)
+
+
+def _capture_voicelink_ws_attempt(websocket: WebSocket) -> str | None:
+    from api.services.telephony.providers.voicelink.diagnostics import (
+        capture_ws_attempt,
+    )
+
+    return capture_ws_attempt(websocket)
+
+
+async def _close_captured_telephony_ws(
+    websocket: WebSocket,
+    capture_session_id: str | None,
+    *,
+    code: int,
+    reason: str,
+) -> None:
+    from api.services.telephony.providers.voicelink.diagnostics import capture_ws_close
+
+    capture_ws_close(capture_session_id, code=code, reason=reason)
+    await websocket.close(code=code, reason=reason)
+
+
 async def _validate_inbound_request(
     workflow_id: int,
     webhook_url: str,
@@ -586,6 +645,7 @@ async def websocket_ari_endpoint(websocket: WebSocket):
     Asterisk connects here via chan_websocket. Routing params are passed as
     query params (appended by the v() dial string option in externalMedia).
     """
+    capture_session_id = _capture_voicelink_ws_attempt(websocket)
     workflow_id = websocket.query_params.get("workflow_id")
     organization_id = websocket.query_params.get("organization_id")
     workflow_run_id = websocket.query_params.get("workflow_run_id")
@@ -595,7 +655,12 @@ async def websocket_ari_endpoint(websocket: WebSocket):
             f"ARI WebSocket missing query params: workflow_id={workflow_id}, "
             f"organization_id={organization_id}, workflow_run_id={workflow_run_id}"
         )
-        await websocket.close(code=4400, reason="Missing required query params")
+        await _close_captured_telephony_ws(
+            websocket,
+            capture_session_id,
+            code=4400,
+            reason="Missing required query params",
+        )
         return
 
     # Accept with "media" subprotocol — chan_websocket sends
@@ -603,7 +668,11 @@ async def websocket_ari_endpoint(websocket: WebSocket):
     await websocket.accept(subprotocol="media")
 
     await _handle_telephony_websocket(
-        websocket, int(workflow_id), int(organization_id), int(workflow_run_id)
+        websocket,
+        int(workflow_id),
+        int(organization_id),
+        int(workflow_run_id),
+        capture_session_id=capture_session_id,
     )
 
 
@@ -625,9 +694,15 @@ async def websocket_endpoint(
     default), and it is not a way around the check: with a secret configured
     the shared handler rejects it 4401 like any other unauthenticated peer.
     """
+    capture_session_id = _capture_voicelink_ws_attempt(websocket)
     await websocket.accept()
     await _handle_telephony_websocket(
-        websocket, workflow_id, organization_id, workflow_run_id, token=token
+        websocket,
+        workflow_id,
+        organization_id,
+        workflow_run_id,
+        token=token,
+        capture_session_id=capture_session_id,
     )
 
 
@@ -637,6 +712,7 @@ async def _handle_telephony_websocket(
     organization_id: int,
     workflow_run_id: int,
     token: str | None = None,
+    capture_session_id: str | None = None,
 ):
     """Shared WebSocket handler logic (connection already accepted).
 
@@ -673,7 +749,12 @@ async def _handle_telephony_websocket(
                         f"[telephony ws] rejecting unauthenticated connection for "
                         f"run {workflow_run_id} (org {organization_id})"
                     )
-                    await websocket.close(code=4401, reason="Unauthorized")
+                    await _close_captured_telephony_ws(
+                        websocket,
+                        capture_session_id,
+                        code=4401,
+                        reason="Unauthorized",
+                    )
                     return
                 logger.warning(
                     f"[telephony ws] UNVERIFIED media socket for run {workflow_run_id} "
@@ -689,7 +770,12 @@ async def _handle_telephony_websocket(
             logger.error(
                 f"Workflow run {workflow_run_id} not found for org {organization_id}"
             )
-            await websocket.close(code=4404, reason="Workflow run not found")
+            await _close_captured_telephony_ws(
+                websocket,
+                capture_session_id,
+                code=4404,
+                reason="Workflow run not found",
+            )
             return
 
         workflow = await db_client.get_workflow(
@@ -697,14 +783,24 @@ async def _handle_telephony_websocket(
         )
         if not workflow:
             logger.error(f"Workflow {workflow_id} not found for org {organization_id}")
-            await websocket.close(code=4404, reason="Workflow not found")
+            await _close_captured_telephony_ws(
+                websocket,
+                capture_session_id,
+                code=4404,
+                reason="Workflow not found",
+            )
             return
         if workflow_run.workflow_id != workflow.id:
             logger.error(
                 f"Workflow run {workflow_run_id} belongs to workflow "
                 f"{workflow_run.workflow_id}, not {workflow.id}"
             )
-            await websocket.close(code=4400, reason="workflow_run_workflow_mismatch")
+            await _close_captured_telephony_ws(
+                websocket,
+                capture_session_id,
+                code=4400,
+                reason="workflow_run_workflow_mismatch",
+            )
             return
 
         # Check workflow run state - only allow 'initialized' state
@@ -712,7 +808,9 @@ async def _handle_telephony_websocket(
             logger.warning(
                 f"Workflow run {workflow_run_id} not in initialized state: {workflow_run.state}"
             )
-            await websocket.close(
+            await _close_captured_telephony_ws(
+                websocket,
+                capture_session_id,
                 code=4409, reason="Workflow run not available for connection"
             )
             return
@@ -736,7 +834,9 @@ async def _handle_telephony_websocket(
                 f"SmallWebRTC workflow run {workflow_run_id} reached telephony "
                 f"websocket; mode={workflow_run.mode}, provider={provider_type}"
             )
-            await websocket.close(
+            await _close_captured_telephony_ws(
+                websocket,
+                capture_session_id,
                 code=4400,
                 reason=(
                     "smallwebrtc runs connect through the WebRTC signaling endpoint, "
@@ -750,7 +850,9 @@ async def _handle_telephony_websocket(
                 f"No provider type found in workflow run {workflow_run_id}. "
                 f"gathered_context: {workflow_run.gathered_context}, mode: {workflow_run.mode}"
             )
-            await websocket.close(
+            await _close_captured_telephony_ws(
+                websocket,
+                capture_session_id,
                 code=4400,
                 reason=(
                     f"No provider type found for workflow run {workflow_run_id} "
@@ -773,7 +875,12 @@ async def _handle_telephony_websocket(
             logger.error(
                 f"Provider mismatch: expected {provider_type}, got {provider.PROVIDER_NAME}"
             )
-            await websocket.close(code=4400, reason="Provider mismatch")
+            await _close_captured_telephony_ws(
+                websocket,
+                capture_session_id,
+                code=4400,
+                reason="Provider mismatch",
+            )
             return
 
         # Set workflow run state to 'running' before starting the pipeline
@@ -792,6 +899,11 @@ async def _handle_telephony_websocket(
 
     except WebSocketDisconnect as e:
         logger.info(f"WebSocket disconnected: code={e.code}, reason={e.reason}")
+        from api.services.telephony.providers.voicelink.diagnostics import (
+            capture_ws_close,
+        )
+
+        capture_ws_close(capture_session_id, code=e.code, reason=e.reason)
     except Exception as e:
         # This catch-all also covers setup before the pipeline starts, so it
         # still reports anything no inner seam has claimed.
@@ -800,10 +912,21 @@ async def _handle_telephony_websocket(
         else:
             logger.error(f"Error in WebSocket connection: {e}")
         try:
-            await websocket.close(1011, "Internal server error")
+            await _close_captured_telephony_ws(
+                websocket,
+                capture_session_id,
+                code=1011,
+                reason="Internal server error",
+            )
         except RuntimeError:
             # WebSocket already closed, ignore
             pass
+    finally:
+        from api.services.telephony.providers.voicelink.diagnostics import (
+            capture_ws_close,
+        )
+
+        capture_ws_close(capture_session_id, code=None, reason=None)
 
 
 # Exotel's inbound webhook is a GET, everyone else POSTs.
@@ -834,6 +957,12 @@ async def handle_inbound_run(request: Request):
         if not provider_class:
             logger.error("Unable to detect provider for /inbound/run webhook")
             return generic_hangup_response()
+
+        if (
+            request.method == "POST"
+            and provider_class.PROVIDER_NAME == "voicelink"
+        ):
+            _capture_voicelink_inbound_body(raw_body)
 
         normalized_data = normalize_webhook_data(provider_class, webhook_data, headers)
         logger.info(
@@ -941,6 +1070,27 @@ async def handle_inbound_run(request: Request):
                 TelephonyError.SIGNATURE_VALIDATION_FAILED
             )
 
+        # VoiceLink retries its inbound answer webhook several times in a few
+        # hundred milliseconds. Claim the provider call id before reserving a
+        # slot so only the elected request can create the run. Later retries
+        # receive the exact cached answer, including its original URLs.
+        voicelink_answer_owner = False
+        if (
+            provider_class.PROVIDER_NAME == "voicelink"
+            and normalized_data.call_id
+        ):
+            voicelink_answer_owner, cached_answer = (
+                await _claim_voicelink_inbound_answer(normalized_data.call_id)
+            )
+            if cached_answer is not None:
+                return cached_answer
+            if not voicelink_answer_owner:
+                logger.warning(
+                    "VoiceLink duplicate inbound webhook did not receive an answer "
+                    "before its wait timeout"
+                )
+                return generic_hangup_response()
+
         try:
             concurrency_slot = await call_concurrency.acquire_org_slot(
                 config.organization_id,
@@ -948,6 +1098,8 @@ async def handle_inbound_run(request: Request):
                 timeout=0,
             )
         except CallConcurrencyLimitError:
+            if voicelink_answer_owner:
+                await _discard_voicelink_pending_answer(normalized_data.call_id)
             return provider_class.generate_validation_error_response(
                 TelephonyError.CONCURRENT_CALL_LIMIT
             )
@@ -980,6 +1132,8 @@ async def handle_inbound_run(request: Request):
                     workflow_run_id, quota_result.error_message or "Quota exceeded"
                 )
                 await call_concurrency.release_workflow_run_slot(workflow_run_id)
+                if voicelink_answer_owner:
+                    await _discard_voicelink_pending_answer(normalized_data.call_id)
                 return provider_class.generate_validation_error_response(
                     TelephonyError.QUOTA_EXCEEDED
                 )
@@ -992,13 +1146,19 @@ async def handle_inbound_run(request: Request):
                 workflow_run_id,
             )
 
-            return await provider_instance.start_inbound_stream(
+            answer = await provider_instance.start_inbound_stream(
                 websocket_url=websocket_url,
                 workflow_run_id=workflow_run_id,
                 normalized_data=normalized_data,
                 backend_endpoint=backend_endpoint,
             )
+            if voicelink_answer_owner:
+                await _store_voicelink_inbound_answer(normalized_data.call_id, answer)
+                _schedule_voicelink_inbound_connection_timeout(workflow_run_id)
+            return answer
         except WorkflowRunSlotAlreadyBoundError:
+            if voicelink_answer_owner:
+                await _discard_voicelink_pending_answer(normalized_data.call_id)
             return provider_class.generate_validation_error_response(
                 TelephonyError.CONCURRENT_CALL_LIMIT
             )
@@ -1010,6 +1170,8 @@ async def handle_inbound_run(request: Request):
                 await call_concurrency.release_workflow_run_slot(workflow_run_id)
             else:
                 await call_concurrency.release_slot(concurrency_slot)
+            if voicelink_answer_owner:
+                await _discard_voicelink_pending_answer(normalized_data.call_id)
             raise
 
     except ValueError as e:

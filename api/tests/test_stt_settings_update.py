@@ -71,6 +71,12 @@ from api.services.pipecat.agent_runtime_factory import AgentRuntimeFactory
             {"return_timestamps": True},
         ),
         (
+            "GroqSTTConfiguration",
+            "GroqSTTService",
+            {"language": "pt"},
+            {"language": Language.PT},
+        ),
+        (
             "AssemblyAISTTConfiguration",
             "AssemblyAISTTService",
             {"language": "pt"},

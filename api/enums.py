@@ -61,6 +61,7 @@ class TelephonyCallStatus(str, Enum):
 
 
 class WorkflowRunMode(Enum):
+    VOICELINK = "voicelink"
     ARI = "ari"
     PLIVO = "plivo"
     TWILIO = "twilio"
@@ -103,6 +104,7 @@ WORKFLOW_RUN_MODES_BY_CHANNEL: dict[str, tuple[str, ...]] = {
         WorkflowRunMode.TWILIO.value,
         WorkflowRunMode.VONAGE.value,
         WorkflowRunMode.VOBIZ.value,
+        WorkflowRunMode.VOICELINK.value,
         WorkflowRunMode.CLOUDONIX.value,
         WorkflowRunMode.EXOTEL.value,
         WorkflowRunMode.TELNYX.value,

@@ -49,9 +49,9 @@ async def ensure_organization_bootstrapped(
 ) -> bool:
     """Ensure an organization has its Dograh-managed model services and SIP.
 
-    Cheap enough to call on every authenticated request: an organization that
-    has completed bootstrap costs a single indexed read. Returns True when the
-    organization is fully provisioned.
+    Cheap enough to call on every authenticated request: a completed
+    organization needs only indexed state/configuration reads. Returns True
+    when the organization is fully provisioned.
 
     Each piece is claimed against its own state, never against a create-time
     flag, so this both completes a half-finished bootstrap and backfills
@@ -72,12 +72,25 @@ async def ensure_organization_bootstrapped(
             organization_id,
         )
         return False
-    if (state.get(_BOOTSTRAP_KEY) or {}).get("status") == LEASE_COMPLETED:
+    bootstrap_completed = (
+        (state.get(_BOOTSTRAP_KEY) or {}).get("status") == LEASE_COMPLETED
+    )
+    # The managed SIP configuration is user-visible and can be deleted after
+    # bootstrap completes. A terminal bootstrap lease must not turn that into
+    # a permanent loss of the organization-provided connection.
+    sip_provisioned = await _has_managed_sip_connectivity(organization_id)
+    if bootstrap_completed and sip_provisioned:
         return True
+
+    if bootstrap_completed:
+        # ``claim_configuration_lease`` intentionally never reclaims a
+        # completed lease. Clear it only after confirming that the managed
+        # configuration is missing, so the normal single-winner retry flow can
+        # recreate the same MPS-backed Cloudonix domain.
+        await db_client.delete_configuration(organization_id, _BOOTSTRAP_KEY)
 
     default = state.get(_CATALOG_DEFAULT_KEY)
     has_model_configuration = isinstance(default, str) and bool(default)
-    sip_provisioned = await _has_managed_sip_connectivity(organization_id)
 
     owner_token = await db_client.claim_configuration_lease(
         organization_id,

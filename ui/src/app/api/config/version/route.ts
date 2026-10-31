@@ -6,7 +6,11 @@ import { getServerBackendUrl } from "@/lib/apiClient";
 // Import version from package.json at build time
 import packageJson from "../../../../../package.json";
 
-const HEALTHCHECK_TIMEOUT_MS = 3000;
+// The API health response may look up an optional Cloudflare tunnel URL. That
+// lookup can take a few seconds when the tunnel profile is not running, so a
+// 3-second client timeout incorrectly marks an otherwise healthy local API as
+// unreachable.
+const HEALTHCHECK_TIMEOUT_MS = 8000;
 
 function trimTrailingSlash(url: string) {
   return url.endsWith("/") ? url.slice(0, -1) : url;

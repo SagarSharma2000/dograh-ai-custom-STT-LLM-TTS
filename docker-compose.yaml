@@ -60,7 +60,7 @@ services:
     # Built from the community MinIO fork by github.com/dograh-hq/minio; upstream
     # MinIO no longer publishes images.
     image: ${REGISTRY:-dograhai}/minio:2026.09.22
-    container_name: minio
+    container_name: dograh-minio
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: "${MINIO_ROOT_USER:-minioadmin}"
@@ -144,6 +144,9 @@ services:
 
   api:
     image: ${REGISTRY:-dograhai}/dograh-api:latest
+    build:
+      context: .
+      dockerfile: api/Dockerfile
     environment:
       # Core application config
       ENVIRONMENT: "${ENVIRONMENT:-local}"
@@ -252,6 +255,9 @@ services:
       TURN_SECRET: "${TURN_SECRET:-}"
       FORCE_TURN_RELAY: "${FORCE_TURN_RELAY:-false}"
       SERVER_IP: "${SERVER_IP:-}"
+      # Enables discovery of the cloudflared public URL when this deployment's
+      # configured backend endpoint is local or private.
+      ENABLE_CLOUDFLARE_TUNNEL: "${ENABLE_CLOUDFLARE_TUNNEL:-true}"
 
       OSS_JWT_SECRET: "${OSS_JWT_SECRET:?OSS_JWT_SECRET must be set to a strong secret}"
 
@@ -293,6 +299,9 @@ services:
 
   ui:
     image: ${REGISTRY:-dograhai}/dograh-ui:latest
+    build:
+      context: .
+      dockerfile: ui/Dockerfile
     environment:
       # Bind the Next.js standalone server to all interfaces
       HOSTNAME: "0.0.0.0"
@@ -326,9 +335,9 @@ services:
       - app-network
 
   # Cloudflare tunnel for inbound webhook / WSS reachability when the host has no
-  # usable public IP (behind NAT or a firewall). Gated behind the "tunnel" profile
-  # so public-IP installs (served directly by nginx) never start it, and the api
-  # service no longer hard-depends on it. Two modes, chosen by the token:
+  # usable public IP (behind NAT or a firewall). This is deliberately part of the
+  # default Compose stack so `docker compose up` always starts it. Two modes,
+  # chosen by the token:
   #   - CLOUDFLARE_TUNNEL_TOKEN set  -> named tunnel with a stable hostname. Point
   #     its ingress at http://api:8000 in the Cloudflare dashboard and set
   #     BACKEND_API_ENDPOINT in .env to that hostname.
@@ -338,8 +347,10 @@ services:
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: cloudflared-tunnel
-    profiles: ["tunnel"]
     restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
     environment:
       # cloudflared automatically picks up the token from TUNNEL_TOKEN when
       # running `tunnel run`. Leave empty to fall back to a quick tunnel.
